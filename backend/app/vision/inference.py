@@ -267,7 +267,6 @@ class CameraInferenceRunner:
     def status(self) -> dict[str, Any]:
         with self._condition:
             return {
-                "detector": self.detector.status(),
                 "active_camera_ids": sorted(self._cameras),
                 "inference_fps": self.inference_fps,
                 "actual_inference_fps": self._rate(self._completed_at),

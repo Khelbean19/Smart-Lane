@@ -236,9 +236,8 @@ class CameraInferenceResult(BaseModel):
 
 
 class InferenceStatusResponse(BaseModel):
-    """Worker-level detector and per-camera inference status."""
+    """Worker-level and per-camera inference status."""
 
-    detector: dict[str, Any]
     active_camera_ids: list[int]
     camera_results: dict[str, CameraInferenceResult]
     inference_fps: float = Field(gt=0)

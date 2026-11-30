@@ -468,7 +468,7 @@ def test_inference_status_and_latest_detections_are_authenticated(monkeypatch):
             headers=worker_headers(),
         )
         assert status.status_code == 200
-        assert status.json()["detector"]["loaded"] is True
+        assert "detector" not in status.json()
         assert status.json()["active_camera_ids"] == [12]
         assert status.json()["inference_fps"] == 10.0
         assert status.json()["camera_results"]["12"]["status"] in {"running", "ok"}

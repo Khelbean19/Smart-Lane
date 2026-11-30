@@ -121,15 +121,15 @@
 
       const overlayError = inferenceError
         || (inferenceResult?.status === 'error' ? inferenceResult.error : '');
-      const inferenceFps = inferenceResult?.inference_fps
-        || inferenceStatus?.inference_fps;
+      const inferenceFps = inferenceResult?.actual_inference_fps
+        || inferenceStatus?.actual_inference_fps;
       const fpsLabel = Number.isFinite(inferenceFps)
         ? `${inferenceFps.toFixed(1)} FPS`
         : 'FPS unavailable';
       const inferenceMessage = overlayError
         ? `Inference error: ${overlayError}`
         : inferenceResult?.status === 'ok'
-          ? `${inferenceResult.detections.length} vehicle${inferenceResult.detections.length === 1 ? '' : 's'} detected · Frame ${inferenceResult.frame_sequence} · ${fpsLabel}`
+          ? `${inferenceResult.detections.length} vehicle${inferenceResult.detections.length === 1 ? '' : 's'} detected · ${fpsLabel}`
           : inferenceResult
             ? `Waiting for inference frame · ${fpsLabel}`
             : inferenceStatus
@@ -920,15 +920,13 @@
               '/api/v1/vision/inference/status',
             );
             const body = await response.json();
+            console.log(body);
             if (!response.ok) {
               throw new Error(body.detail || `Could not load detections (HTTP ${response.status}).`);
             }
             if (!isMounted) return;
             setInferenceStatus(body);
             setInferenceError('');
-            if (Number.isFinite(body.inference_fps) && body.inference_fps > 0) {
-              interval = 1000 / body.inference_fps;
-            }
           } catch (error) {
             if (isMounted) {
               setInferenceStatus(null);

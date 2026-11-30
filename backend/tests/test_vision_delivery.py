@@ -24,7 +24,6 @@ class FakeVisionWorkerClient:
 
 def test_authenticated_backend_route_proxies_all_camera_inference_results():
     status = {
-        "detector": {"loaded": True},
         "active_camera_ids": [7],
         "inference_fps": 10.0,
         "camera_results": {
@@ -69,6 +68,7 @@ def test_authenticated_backend_route_proxies_all_camera_inference_results():
 
     assert response.status_code == 200
     assert worker_client.requested_status
+    assert "detector" not in response.json()
     assert response.json()["inference_fps"] == 10.0
     assert response.json()["actual_inference_fps"] == 0
     assert response.json()["camera_results"]["7"]["actual_inference_fps"] == 0

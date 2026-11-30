@@ -44,7 +44,6 @@ def test_worker_client_gets_inference_status_and_latest_results():
             return httpx.Response(
                 200,
                 json={
-                    "detector": {"loaded": True},
                     "active_camera_ids": [10],
                     "camera_results": {},
                 },
