@@ -313,7 +313,7 @@ def create_worker_router() -> APIRouter:
         response_model=InferenceStatusResponse,
         dependencies=[Depends(require_worker_token)],
         tags=["Inference"],
-        summary="Get detector and per-camera inference status",
+        summary="Get per-camera inference status",
     )
     async def inference_status(
         worker: Annotated[VisionWorker, Depends(get_vision_worker)],
