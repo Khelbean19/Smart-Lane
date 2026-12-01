@@ -1,8 +1,13 @@
+from threading import RLock
+from time import time
+
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from app.routers.auth import get_current_user
 from app.logic.decision import DecisionModule
+from app.logic.signal_controller import SignalController
+from app.routers.live_control import get_signal_controller
 from app.routers.vision import (
     get_vision_worker_client,
     router as vision_router,
@@ -24,7 +29,7 @@ class FakeVisionWorkerClient:
 
 
 def decision_module():
-    return DecisionModule(
+    module = DecisionModule(
         [
             {
                 "class_id": 1,
@@ -35,9 +40,17 @@ def decision_module():
         ],
         [],
     )
+    module.update_camera_slots(
+        [
+            {"slot_id": 1, "region": "North End", "camera_id": 7},
+            {"slot_id": 2, "region": "South End", "camera_id": 8},
+        ]
+    )
+    return module
 
 
 def test_authenticated_backend_route_proxies_all_camera_inference_results():
+    timestamp = time()
     status = {
         "active_camera_ids": [7],
         "inference_fps": 10.0,
@@ -45,13 +58,14 @@ def test_authenticated_backend_route_proxies_all_camera_inference_results():
             "7": {
                 "camera_id": 7,
                 "frame_sequence": 19,
-                "timestamp": 1234.5,
+                "timestamp": timestamp,
                 "status": "ok",
                 "inference_fps": 10.0,
                 "detections": [
                     {
-                        "class_id": 2,
+                        "class_id": 7,
                         "class_name": "car",
+                        "raw_class_name": "truck",
                         "vehicle_class": "4W",
                         "track_id": 3,
                         "confidence": 0.9,
@@ -65,13 +79,25 @@ def test_authenticated_backend_route_proxies_all_camera_inference_results():
                     }
                 ],
                 "error": None,
-            }
+            },
+            "8": {
+                "camera_id": 8,
+                "frame_sequence": 20,
+                "timestamp": timestamp,
+                "status": "ok",
+                "inference_fps": 10.0,
+                "detections": [],
+                "error": None,
+            },
         },
     }
     worker_client = FakeVisionWorkerClient(status)
     app = FastAPI()
     app.include_router(vision_router)
     app.state.decision_module = decision_module()
+    app.dependency_overrides[get_signal_controller] = lambda: SignalController(
+        None, None, RLock()
+    )
     app.dependency_overrides[get_current_user] = lambda: {
         "user_id": "test-user",
         "role": "USER",
@@ -92,9 +118,15 @@ def test_authenticated_backend_route_proxies_all_camera_inference_results():
     assert len(response.json()["live_detections"]) == 1
     assert response.json()["live_detections"][0]["camera_id"] == 7
     assert response.json()["live_detections"][0]["class_code"] == "4W"
+    assert response.json()["live_detections"][0]["decision"] == "Go"
+    assert response.json()["traffic_control"]["automatic_available"] is True
+    assert response.json()["traffic_control"]["direction"] == "North → South"
+    assert response.json()["traffic_control"]["signals"][0]["decision"] == "Go"
     assert response.json()["camera_results"]["7"]["actual_inference_fps"] == 0
     detection = response.json()["camera_results"]["7"]["detections"][0]
     assert detection["vehicle_class"] == "4W"
+    assert detection["class_name"] == "car"
+    assert detection["raw_class_name"] == "truck"
     assert detection["track_id"] == 3
     assert detection["preview_bbox"] == {
         "x1": 0.1,
@@ -111,6 +143,9 @@ def test_backend_route_returns_worker_error_detail():
     app = FastAPI()
     app.include_router(vision_router)
     app.state.decision_module = decision_module()
+    app.dependency_overrides[get_signal_controller] = lambda: SignalController(
+        None, None, RLock()
+    )
     app.dependency_overrides[get_current_user] = lambda: {
         "user_id": "test-user",
         "role": "USER",
@@ -135,6 +170,9 @@ def test_backend_route_preserves_inference_status_when_decision_cache_is_unavail
     app = FastAPI()
     app.include_router(vision_router)
     app.state.decision_module = DecisionModule.unavailable()
+    app.dependency_overrides[get_signal_controller] = lambda: SignalController(
+        None, None, RLock()
+    )
     app.dependency_overrides[get_current_user] = lambda: {
         "user_id": "test-user",
         "role": "USER",
@@ -147,3 +185,5 @@ def test_backend_route_preserves_inference_status_when_decision_cache_is_unavail
     assert response.json()["active_camera_ids"] == [7]
     assert response.json()["decision_feed_available"] is False
     assert response.json()["live_detections"] == []
+    assert response.json()["traffic_control"]["automatic_available"] is False
+    assert response.json()["traffic_control"]["signals"][0]["decision"] == "Wait"

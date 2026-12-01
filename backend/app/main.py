@@ -37,6 +37,7 @@ from psycopg2.extras import RealDictCursor
 
 from . import database
 from .logic.decision import DecisionModule
+from .logic.signal_controller import SignalController
 from .routers.auth import (
     authenticate_user,
     get_admin_user,
@@ -96,6 +97,12 @@ else:
     decision_module = DecisionModule.unavailable()
 
 app.state.decision_module = decision_module
+app.state.signal_controller = SignalController(
+    connection,
+    cursor,
+    database_lock,
+    decision_module.current_queue_counts,
+)
 
 app.include_router(auth_router)
 app.include_router(users_router)

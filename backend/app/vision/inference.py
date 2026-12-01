@@ -5,7 +5,7 @@ import threading
 import time
 from collections import deque
 from dataclasses import dataclass
-from math import ceil, isfinite
+from math import ceil, expm1, isfinite
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -18,6 +18,8 @@ from ultralytics.trackers.byte_tracker import BYTETracker, TrackState
 logger = logging.getLogger(__name__)
 BYTETRACK_CONFIG_PATH = Path(__file__).with_name("bytetrack.yaml")
 TRACK_RETENTION_SECONDS = 1.5
+TRACK_CLASS_SMOOTHING_SECONDS = 0.75
+TRACK_CLASS_SWITCH_MARGIN = 0.15
 
 VEHICLE_CLASS_GROUPS = {
     "2w": "2W",
@@ -55,6 +57,13 @@ def vehicle_class_group(class_name: str) -> str | None:
     return VEHICLE_CLASS_GROUPS.get(normalized_name)
 
 
+@dataclass
+class _TrackLabelState:
+    class_name: str
+    confidence_by_class: dict[str, float]
+    last_observed_at: float
+
+
 class VehicleTracker:
     def __init__(
         self,
@@ -66,101 +75,161 @@ class VehicleTracker:
         self.track_buffer = ceil(TRACK_RETENTION_SECONDS * inference_fps)
         self._tracker_args = get_cfg(str(BYTETRACK_CONFIG_PATH))
         self._tracker_args.track_buffer = self.track_buffer
-        self._trackers: dict[int, BYTETracker] = {}
-        self._track_ids: dict[tuple[int, int], int] = {}
+        self._tracker = BYTETracker(self._tracker_args)
+        self._track_ids: dict[int, int] = {}
+        self._track_labels: dict[int, _TrackLabelState] = {}
         self._next_track_id = 1
 
     def update(
         self,
         detections: list[dict[str, Any]],
+        *,
+        timestamp: float | None = None,
     ) -> list[dict[str, Any]]:
-        grouped_detections: dict[
-            int,
-            list[tuple[int, dict[str, Any], str]],
-        ] = {}
+        observed_at = time.monotonic() if timestamp is None else timestamp
+        if not isfinite(observed_at):
+            raise ValueError("Tracker timestamp must be finite.")
+
+        vehicle_detections: list[tuple[int, dict[str, Any]]] = []
         for detection_index, detection in enumerate(detections):
             vehicle_class = vehicle_class_group(detection["class_name"])
             if vehicle_class is not None:
-                grouped_detections.setdefault(detection["class_id"], []).append(
-                    (detection_index, detection, vehicle_class)
-                )
+                vehicle_detections.append((detection_index, detection))
 
-        for class_id in grouped_detections:
-            if class_id not in self._trackers:
-                self._trackers[class_id] = BYTETracker(self._tracker_args)
+        box_data = np.asarray(
+            [
+                [
+                    detection["bbox"]["x1"],
+                    detection["bbox"]["y1"],
+                    detection["bbox"]["x2"],
+                    detection["bbox"]["y2"],
+                    detection["confidence"],
+                    detection["class_id"],
+                ]
+                for _, detection in vehicle_detections
+            ],
+            dtype=np.float32,
+        ).reshape((-1, 6))
+        tracker_results = self._tracker.update(Boxes(box_data, orig_shape=(1, 1)))
+
+        # BYTETracker omits newly created, unconfirmed tracks from its output.
+        native_ids_by_index = {
+            track.idx: track.track_id
+            for track in self._tracker.tracked_stracks
+            if track.frame_id == self._tracker.frame_id
+        }
+        native_ids_by_index.update(
+            {
+                int(row[7]): int(row[4])
+                for row in tracker_results
+            }
+        )
+
+        active_native_ids = {
+            track.track_id
+            for track in (*self._tracker.tracked_stracks, *self._tracker.lost_stracks)
+            if track.state != TrackState.Removed
+        }
+        self._track_ids = {
+            native_id: track_id
+            for native_id, track_id in self._track_ids.items()
+            if native_id in active_native_ids
+        }
+        active_track_ids = set(self._track_ids.values())
+        self._track_labels = {
+            track_id: state
+            for track_id, state in self._track_labels.items()
+            if track_id in active_track_ids
+        }
 
         tracked_by_index: dict[int, dict[str, Any]] = {}
-        for class_id, tracker in self._trackers.items():
-            class_detections = grouped_detections.get(class_id, [])
-            box_data = np.asarray(
-                [
-                    [
-                        detection["bbox"]["x1"],
-                        detection["bbox"]["y1"],
-                        detection["bbox"]["x2"],
-                        detection["bbox"]["y2"],
-                        detection["confidence"],
-                        detection["class_id"],
-                    ]
-                    for _, detection, _ in class_detections
-                ],
-                dtype=np.float32,
-            ).reshape((-1, 6))
-            tracker_results = tracker.update(Boxes(box_data, orig_shape=(1, 1)))
-
-            # BYTETracker omits newly created, unconfirmed tracks from its output.
-            native_ids_by_index = {
-                track.idx: track.track_id
-                for track in tracker.tracked_stracks
-                if track.frame_id == tracker.frame_id
-            }
-            native_ids_by_index.update(
-                {
-                    int(row[7]): int(row[4])
-                    for row in tracker_results
-                }
+        for vehicle_index, (detection_index, detection) in enumerate(
+            vehicle_detections
+        ):
+            native_id = native_ids_by_index.get(vehicle_index)
+            track_id = (
+                self._get_track_id(native_id)
+                if native_id is not None
+                else self._allocate_track_id()
             )
-
-            active_native_ids = {
-                track.track_id
-                for track in (*tracker.tracked_stracks, *tracker.lost_stracks)
-                if track.state != TrackState.Removed
-            }
-            self._track_ids = {
-                key: track_id
-                for key, track_id in self._track_ids.items()
-                if key[0] != class_id or key[1] in active_native_ids
-            }
-
-            for class_index, (detection_index, detection, vehicle_class) in enumerate(
-                class_detections
-            ):
-                native_id = native_ids_by_index.get(class_index)
-                track_id = (
-                    self._get_track_id(class_id, native_id)
-                    if native_id is not None
-                    else self._allocate_track_id()
+            raw_class_name = detection["class_name"]
+            class_name = self._smooth_class_name(
+                track_id,
+                raw_class_name,
+                detection["confidence"],
+                observed_at,
+            )
+            smoothed_vehicle_class = vehicle_class_group(class_name)
+            if smoothed_vehicle_class is None:
+                raise RuntimeError(
+                    "Smoothed vehicle labels must remain recognized classes."
                 )
-                tracked_by_index[detection_index] = {
-                    **detection,
-                    "vehicle_class": vehicle_class,
-                    "track_id": track_id,
-                }
+            tracked_by_index[detection_index] = {
+                **detection,
+                "class_name": class_name,
+                "raw_class_name": raw_class_name,
+                "vehicle_class": smoothed_vehicle_class,
+                "track_id": track_id,
+            }
 
         return [tracked_by_index[index] for index in sorted(tracked_by_index)]
 
     def reset(self) -> None:
-        self._trackers.clear()
+        self._tracker = BYTETracker(self._tracker_args)
         self._track_ids.clear()
+        self._track_labels.clear()
         self._next_track_id = 1
 
-    def _get_track_id(self, class_id: int, native_id: int) -> int:
-        key = (class_id, native_id)
-        track_id = self._track_ids.get(key)
+    def _get_track_id(self, native_id: int) -> int:
+        track_id = self._track_ids.get(native_id)
         if track_id is None:
             track_id = self._allocate_track_id()
-            self._track_ids[key] = track_id
+            self._track_ids[native_id] = track_id
         return track_id
+
+    def _smooth_class_name(
+        self,
+        track_id: int,
+        raw_class_name: str,
+        confidence: float,
+        observed_at: float,
+    ) -> str:
+        state = self._track_labels.get(track_id)
+        if state is None:
+            self._track_labels[track_id] = _TrackLabelState(
+                class_name=raw_class_name,
+                confidence_by_class={raw_class_name: 1.0},
+                last_observed_at=observed_at,
+            )
+            return raw_class_name
+
+        elapsed = max(0.0, observed_at - state.last_observed_at)
+        weight = -expm1(-elapsed / TRACK_CLASS_SMOOTHING_SECONDS) * confidence
+        decay = 1.0 - weight
+        for class_name in state.confidence_by_class:
+            state.confidence_by_class[class_name] *= decay
+        state.confidence_by_class[raw_class_name] = (
+            state.confidence_by_class.get(raw_class_name, 0.0) + weight
+        )
+        state.confidence_by_class = {
+            class_name: score
+            for class_name, score in state.confidence_by_class.items()
+            if score >= 1e-6
+            or class_name in (state.class_name, raw_class_name)
+        }
+        state.last_observed_at = observed_at
+
+        candidate, candidate_score = max(
+            state.confidence_by_class.items(),
+            key=lambda item: item[1],
+        )
+        current_score = state.confidence_by_class.get(state.class_name, 0.0)
+        if (
+            candidate != state.class_name
+            and candidate_score >= current_score + TRACK_CLASS_SWITCH_MARGIN
+        ):
+            state.class_name = candidate
+        return state.class_name
 
     def _allocate_track_id(self) -> int:
         track_id = self._next_track_id

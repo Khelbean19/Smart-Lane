@@ -1448,7 +1448,7 @@ body {
 }
 
 .split--right {
-  grid-template-columns: minmax(0, 1fr) minmax(0, 2.1fr);
+  grid-template-columns: minmax(0, 1.2fr) minmax(0, 1.8fr);
 }
 
 .panel--filters {
@@ -2067,6 +2067,122 @@ body {
   flex-direction: column;
   gap: 8px;
   margin-top: 14px;
+}
+
+.control-card {
+  border-left-width: 5px;
+  transition: background-color 160ms ease, border-color 160ms ease;
+}
+
+.control-card--automatic {
+  border-color: #bbf7d0;
+  border-left-color: #22c55e;
+  background-color: #f0fdf4;
+}
+
+.control-card--manual {
+  border-color: #fed7aa;
+  border-left-color: #f97316;
+  background-color: #fff7ed;
+}
+
+.control-card--emergency {
+  border-color: #fecaca;
+  border-left-color: #ef4444;
+  background-color: #fef2f2;
+}
+
+.control-card__mode {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  width: fit-content;
+  margin-top: 10px;
+  padding: 6px 10px;
+  border: 1px solid;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.control-card__mode::before {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: currentColor;
+  content: "";
+}
+
+.control-card__mode--automatic {
+  border-color: #bbf7d0;
+  background: #f0fdf4;
+  color: #15803d;
+}
+
+.control-card__mode--manual {
+  border-color: #fed7aa;
+  background: #fff7ed;
+  color: #c2410c;
+}
+
+.control-card__mode--emergency {
+  border-color: #fecaca;
+  background: #fef2f2;
+  color: #b91c1c;
+}
+
+.control-status {
+  display: grid;
+  gap: 12px;
+  margin-top: 16px;
+}
+
+.control-status__signals {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.control-status__signal {
+  min-width: 0;
+}
+
+.control-status__decision {
+  padding: 12px;
+  border: 1px solid #e2e8f0;
+  border-left: 3px solid var(--teal);
+  border-radius: 8px;
+  background: #f8fafc;
+}
+
+.control-status__label,
+.control-status__reason,
+.control-status__warning {
+  color: #64748b;
+  font-size: 11.5px;
+}
+
+.control-status__direction {
+  margin-top: 4px;
+  color: var(--navy);
+  font-size: 16px;
+  font-weight: 700;
+}
+
+.control-status__reason,
+.control-status__warning {
+  margin-top: 6px;
+  line-height: 1.5;
+}
+
+.control-status__warning {
+  color: #b45309;
+}
+
+@media (max-width: 520px) {
+  .control-status__signals {
+    grid-template-columns: 1fr;
+  }
 }
 
 .chart-grid {

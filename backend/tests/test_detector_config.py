@@ -1,6 +1,6 @@
 import pytest
 
-from app.vision.detector import MODELS_DIR, get_detector_config
+from app.vision.detector import get_detector_config
 
 
 CONFIG_ENV_VARS = (
@@ -19,11 +19,30 @@ def clear_detector_config(monkeypatch):
         monkeypatch.delenv(name, raising=False)
 
 
-def test_detector_config_defaults_to_bundled_model_and_documented_values(monkeypatch):
+def test_detector_config_requires_model_path(monkeypatch):
     clear_detector_config(monkeypatch)
 
+    with pytest.raises(RuntimeError, match="VISION_MODEL_PATH is required"):
+        get_detector_config()
+
+
+@pytest.mark.parametrize("model_path", ["", "   "])
+def test_detector_config_rejects_blank_model_path(monkeypatch, model_path):
+    clear_detector_config(monkeypatch)
+    monkeypatch.setenv("VISION_MODEL_PATH", model_path)
+
+    with pytest.raises(RuntimeError, match="VISION_MODEL_PATH is required"):
+        get_detector_config()
+
+
+def test_detector_config_parses_supplied_onnx_path_and_documented_values(
+    monkeypatch,
+):
+    clear_detector_config(monkeypatch)
+    monkeypatch.setenv("VISION_MODEL_PATH", "./backend/models_weights/yolo26n.onnx")
+
     assert get_detector_config() == {
-        "model_path": str(MODELS_DIR / "yolo26n.pt"),
+        "model_path": "./backend/models_weights/yolo26n.onnx",
         "confidence": 0.1,
         "iou": 0.5,
         "image_size": 640,
@@ -35,7 +54,7 @@ def test_detector_config_defaults_to_bundled_model_and_documented_values(monkeyp
 
 def test_detector_config_parses_environment_overrides(monkeypatch):
     clear_detector_config(monkeypatch)
-    monkeypatch.setenv("VISION_MODEL_PATH", "custom.pt")
+    monkeypatch.setenv("VISION_MODEL_PATH", "custom.onnx")
     monkeypatch.setenv("VISION_MODEL_DEVICE", " cuda:0 ")
     monkeypatch.setenv("VISION_CONFIDENCE_THRESHOLD", "0.65")
     monkeypatch.setenv("VISION_IOU_THRESHOLD", "0.72")
@@ -46,7 +65,7 @@ def test_detector_config_parses_environment_overrides(monkeypatch):
     config = get_detector_config()
 
     assert config == {
-        "model_path": "custom.pt",
+        "model_path": "custom.onnx",
         "confidence": 0.65,
         "iou": 0.72,
         "image_size": 960,

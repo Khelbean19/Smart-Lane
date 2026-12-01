@@ -29,6 +29,55 @@ This course prototype:
   measured by the current implementation.
 - Targets browser access on desktop and mobile clients.
 
+### Virtual signal decisions
+
+The Live Control page derives its virtual Go/Wait signals from the latest
+healthy camera snapshots and the saved `vehicle_classes` and `pairing_rules`.
+The initial grant is North Go / South Wait. An explicitly allowed pairing
+grants both ends; incompatible arrivals use vehicle-class priority, alternating
+North/South when priorities tie. Each granted end keeps its Go signal for a
+45-second clearance period after its detections disappear. During clearance,
+an explicitly allowed new pair can receive both Go; incompatible new arrivals
+put both ends at Wait until clearance expires, when the current snapshots are
+re-evaluated. Automatic signals pause with Wait at both ends only when a
+required camera is unassigned or has an explicit fault status; stale or
+not-yet-ready snapshots alone do not pause control. The page recommends Manual
+Override while paused.
+
+These decisions and detections are held in memory and are not written to the
+detection history tables. The signals are a simulation only and do not control
+physical traffic lights.
+
+### Manual virtual signal control
+
+The Manual and Automatic tabs on Live Control are local selectors. Commands
+take effect only when an operator clicks an action button. Administrators and
+Traffic Enforcers can grant North → South or South → North, stop both ends, or
+start Emergency clear. Emergency clear holds both ends at Wait in EMERGENCY
+mode. Manual actions remain available while automatic control is paused for an
+unassigned or faulty camera.
+
+Each command uses the selected 1–5 minute timeout (2 minutes by default).
+Another manual action resets the timer; Return to Automatic ends the override
+immediately. When the timer expires, automatic decisions resume from the
+current detections. Manual signal phases and override actions are recorded in
+`signal_logs` and `override_logs`; active overrides are not restored after a
+backend restart.
+
+The Automatic tab summarizes both road-end signal states and the current
+decision. The Manual tab contains the command controls. The control card outline
+reflects actual backend mode: green for Automatic, orange for a manual
+override, and red for Emergency. Return to Automatic switches to the Automatic
+tab and is disabled whenever the backend is already in Automatic; navigating
+between tabs does not change signal behavior.
+
+The authenticated control API is:
+
+- `GET /api/v1/live-control/state` — read the current control mode and timeout.
+- `POST /api/v1/live-control/actions` — apply `FORCE_A`, `FORCE_B`, `ALL_RED`,
+  or `EMERGENCY_CLEAR` with a `timeout_minutes` value from 1 through 5.
+- `POST /api/v1/live-control/automatic` — immediately end manual control.
+
 The repository documentation now supersedes older Flask, SQLite, and React build
 tool proposals in the course PDFs. The implemented stack uses FastAPI,
 PostgreSQL, psycopg2, and static browser-rendered React/Babel pages.
@@ -262,10 +311,13 @@ backend database assignment assigns a camera to a live slot. The worker keeps
 an independent capture thread for each assigned camera and schedules inference
 fairly through its shared detector.
 
-The detector loads `backend/models_weights/yolo26n.pt` by default. The weight
-can be changed or inference tuned with these worker environment variables:
+The detector requires `VISION_MODEL_PATH`; set it to the ONNX model file, such
+as `backend/models_weights/yolo26n.onnx`. The worker exits with an explicit
+error if this variable is missing or blank. ONNX models use Ultralytics'
+ONNX Runtime backend (CPU by default). Inference can be tuned with these worker
+environment variables:
 
-- `VISION_MODEL_PATH` (defaults to the bundled `backend/models_weights/yolo26n.pt`)
+- `VISION_MODEL_PATH` (required; path to the model file)
 - `VISION_MODEL_DEVICE` (defaults to `cpu`; accepts an accelerator/device ID)
 - `VISION_CONFIDENCE_THRESHOLD` (0 through 1, default `0.1`; detections between
   ByteTrack's `0.1` association and `0.25` new-track thresholds can recover an

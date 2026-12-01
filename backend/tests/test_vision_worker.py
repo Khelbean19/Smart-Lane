@@ -489,6 +489,7 @@ def test_inference_status_and_latest_detections_are_authenticated(monkeypatch):
         assert result.status_code == 200
         assert result.json()["camera_id"] == 12
         assert result.json()["detections"][0]["class_name"] == "car"
+        assert result.json()["detections"][0]["raw_class_name"] == "car"
         assert result.json()["detections"][0]["vehicle_class"] == "4W"
         assert result.json()["detections"][0]["track_id"] > 0
         preview_bbox = result.json()["detections"][0]["preview_bbox"]
