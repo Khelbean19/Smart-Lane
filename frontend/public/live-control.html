@@ -21,6 +21,7 @@
   <script crossorigin src="https://unpkg.com/react-dom@18.3.1/umd/react-dom.production.min.js"></script>
   <script src="https://unpkg.com/@babel/standalone@7.25.6/babel.min.js"></script>
   <script src="/session.js"></script>
+  <script src="/detection-events.js"></script>
   <script src="/clock.js"></script>
 
   <script type="text/babel">
@@ -1094,29 +1095,17 @@
     }
 
 
-    function formatDetectionTime(timestamp) {
-      return new Date(timestamp * 1000).toLocaleTimeString('en-PH', {
-        timeZone: 'Asia/Manila',
-        hour: '2-digit',
-        minute: '2-digit',
-        second: '2-digit',
-        hour12: false,
-      });
-    }
-
-    function LiveDetections({ inferenceStatus, inferenceError, cameraState }) {
-      const detections = inferenceStatus?.live_detections || [];
-      const feedUnavailable = inferenceStatus?.decision_feed_available === false;
-      const emptyMessage = feedUnavailable
-        ? inferenceStatus.decision_feed_error || 'Live detections are unavailable.'
-        : inferenceError || 'Waiting for vehicle detections.';
+    function LiveDetections() {
+      const { detections, loading, error } = (
+        window.smartLaneDetectionEvents.useRecentDetections(5000)
+      );
 
       return (
         <section className="panel">
           <div className="panel__header panel__header--center">
-            <h2 className="panel__title">Live detections</h2>
+            <h2 className="panel__title">Live unique detections</h2>
             <a className="text-link text-link--small" href="/reports">
-              View all detections
+              View recent detections
               <ArrowIcon />
             </a>
           </div>
@@ -1126,35 +1115,44 @@
               <thead>
                 <tr>
                   <th>Time (PHT)</th>
-                  <th>End</th>
-                  <th>Class</th>
+                  <th>Camera / end(s)</th>
+                  <th>Vehicle</th>
                   <th>Confidence</th>
-                  <th>Decision</th>
+                  <th>Re-ID</th>
                 </tr>
               </thead>
               <tbody>
                 {detections.map((detection) => {
-                  const slot = cameraState?.slots.find(
-                    (item) => item.camera_id === detection.camera_id,
-                  );
-                  const cameraName = slot?.camera_name || `Camera ${detection.camera_id}`;
-                  const roadEnd = slot?.region || 'Unknown road end';
                   return (
-                    <tr key={detection.detection_id}>
-                      <td>{formatDetectionTime(detection.timestamp)}</td>
-                      <td>{cameraName} / {roadEnd}</td>
-                      <td>{detection.class_code} · {detection.class_name}</td>
+                    <tr key={detection.identity_id}>
+                      <td>{window.smartLaneDetectionEvents.formatTime(detection.detected_at)}</td>
+                      <td>{detection.locations.join(' · ')}</td>
+                      <td>
+                        {detection.class_code} · {detection.class_label}
+                        {detection.yolo_class_name
+                          ? ` · ${detection.yolo_class_name}`
+                          : ''}
+                      </td>
                       <td>{(detection.confidence * 100).toFixed(1)}%</td>
                       <td>
-                        <span className={`badge badge--${detection.decision === 'Go' ? 'go' : 'wait'}`}>
-                          {detection.decision || 'Wait'}
+                        <span className={`badge ${detection.reid_matched ? 'badge--go' : 'badge--soft'}`}>
+                          {detection.reid_matched ? 'Linked' : 'Not linked'}
                         </span>
                       </td>
                     </tr>
                   );
                 })}
-                {detections.length === 0 && (
-                  <tr><td colSpan="5">{emptyMessage}</td></tr>
+                {loading && detections.length === 0 && (
+                  <tr><td colSpan="5">Loading recent detections…</td></tr>
+                )}
+                {!loading && error && detections.length === 0 && (
+                  <tr><td colSpan="5" role="alert">{error}</td></tr>
+                )}
+                {!loading && !error && detections.length === 0 && (
+                  <tr><td colSpan="5">Waiting for vehicle detections.</td></tr>
+                )}
+                {error && detections.length > 0 && (
+                  <tr><td colSpan="5" role="status">Refresh failed: {error}</td></tr>
                 )}
               </tbody>
             </table>
@@ -1414,11 +1412,7 @@
                   canControl={canControl}
                   onStateChange={updateSignalControlState}
                 />
-                <LiveDetections
-                  inferenceStatus={inferenceStatus}
-                  inferenceError={inferenceError}
-                  cameraState={cameraState}
-                />
+                <LiveDetections />
               </div>
             </div>
           </main>

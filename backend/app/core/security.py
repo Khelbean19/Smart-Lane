@@ -12,7 +12,7 @@ import hmac
 import os
 
 from argon2 import PasswordHasher
-from argon2.exceptions import VerifyMismatchError
+from argon2.exceptions import InvalidHashError, VerificationError
 from itsdangerous import BadSignature, URLSafeTimedSerializer
 
 
@@ -40,7 +40,7 @@ def verify_password(password_hash: str, password: str) -> bool:
     if password_hash.startswith("$argon2"):
         try:
             return _password_hasher.verify(password_hash, password)
-        except VerifyMismatchError:
+        except (InvalidHashError, VerificationError):
             return False
 
     legacy_hash = hashlib.sha256(password.encode("utf-8")).hexdigest()

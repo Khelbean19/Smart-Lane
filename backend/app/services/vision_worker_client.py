@@ -185,3 +185,22 @@ class VisionWorkerClient:
             "GET",
             f"/api/v1/cameras/{camera_id}/detections/latest",
         )
+
+    async def get_pending_detection_events(
+        self,
+        limit: int = 100,
+    ) -> dict[str, Any]:
+        return await self.request_json(
+            "GET",
+            f"/api/v1/detection-events/pending?limit={limit}",
+        )
+
+    async def acknowledge_detection_events(
+        self,
+        events: list[dict[str, Any]],
+    ) -> dict[str, Any]:
+        return await self.request_json(
+            "POST",
+            "/api/v1/detection-events/ack",
+            {"events": events},
+        )

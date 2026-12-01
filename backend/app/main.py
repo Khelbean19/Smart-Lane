@@ -24,10 +24,13 @@ The interactive OpenAPI description is then available at
 ``http://127.0.0.1:8000/docs``.
 """
 
+import asyncio
+import os
 import sys
+from contextlib import asynccontextmanager
 from pathlib import Path
 from threading import RLock
-from typing import Any
+from typing import Any, AsyncIterator
 
 from dotenv import load_dotenv
 from fastapi import FastAPI
@@ -45,6 +48,7 @@ from .routers.auth import (
     router as auth_router,
 )
 from .routers.dashboard import router as dashboard_router
+from .routers.detection_events import router as detection_events_router
 from .routers.live_control import router as live_control_router
 from .routers.reports import router as reports_router
 from .routers.settings import router as settings_router
@@ -56,6 +60,12 @@ from .routers.vision import (
     reconcile_camera_state,
     router as vision_router,
 )
+from .services.detection_event_consumer import DetectionEventConsumer
+from .services.detection_event_repository import DetectionEventRepository
+from .services.vision_worker_client import (
+    VisionWorkerClient,
+    VisionWorkerConfigurationError,
+)
 
 
 # Loading environment variables before creating services ensures that
@@ -64,10 +74,54 @@ load_dotenv()
 logger.remove()
 logger.add(sys.stdout, level="DEBUG")
 
+
+@asynccontextmanager
+async def lifespan(application: FastAPI) -> AsyncIterator[None]:
+    consumer_task: asyncio.Task[None] | None = None
+    if connection is not None and cursor is not None:
+        if not os.getenv("VISION_WORKER_TOKEN", "").strip():
+            logger.error(
+                "Detection event ingestion is not running because "
+                "VISION_WORKER_TOKEN is not configured."
+            )
+        else:
+            try:
+                client = VisionWorkerClient()
+            except VisionWorkerConfigurationError as error:
+                logger.error(
+                    "Detection event ingestion is not running: {}",
+                    error,
+                )
+            else:
+                consumer = DetectionEventConsumer(
+                    client,
+                    DetectionEventRepository(
+                        connection,
+                        cursor,
+                        database_lock,
+                    ),
+                )
+                consumer_task = asyncio.create_task(
+                    consumer.run(),
+                    name="detection-event-consumer",
+                )
+                application.state.detection_event_consumer = consumer
+    try:
+        yield
+    finally:
+        if consumer_task is not None:
+            consumer_task.cancel()
+            try:
+                await consumer_task
+            except asyncio.CancelledError:
+                pass
+
+
 app = FastAPI(
     title="SmartLane Backend API",
     description="Administrative, authentication, and vision-control API for SmartLane.",
     version="1.0.0",
+    lifespan=lifespan,
 )
 
 # Shared resources are intentionally created once in this module and reused by
@@ -108,6 +162,7 @@ app.include_router(auth_router)
 app.include_router(users_router)
 app.include_router(vision_router)
 app.include_router(dashboard_router)
+app.include_router(detection_events_router)
 app.include_router(live_control_router)
 app.include_router(reports_router)
 app.include_router(settings_router)

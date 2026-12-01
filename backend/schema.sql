@@ -112,14 +112,43 @@ CREATE TABLE detection_events (
     camera_id    INTEGER       NOT NULL REFERENCES cameras (camera_id),
     class_id     INTEGER       NOT NULL REFERENCES vehicle_classes (class_id),
     track_id     INTEGER,                               -- tracker ID, counts a vehicle once
+    road_end     TEXT,
     confidence   NUMERIC(4,3)  NOT NULL
                  CHECK (confidence >= 0.0 AND confidence <= 1.0),
     detected_at  TIMESTAMP     NOT NULL,
+    source_event_id UUID        NOT NULL DEFAULT gen_random_uuid(),
+    source_revision INTEGER    NOT NULL DEFAULT 1,
+    passage_id   UUID,
+    yolo_class_id INTEGER,
+    yolo_class_name TEXT,
     flagged_by   UUID          REFERENCES users (user_id),  -- NULL if not flagged
     flagged_at   TIMESTAMP,                                 -- NULL if not flagged
-    flag_notes   TEXT                                       -- NULL if not flagged
+    flag_notes   TEXT,                                      -- NULL if not flagged
+    CONSTRAINT uq_detection_source_event_id
+        UNIQUE (source_event_id),
+    CONSTRAINT ck_detection_source_revision
+        CHECK (source_revision >= 1),
+    CONSTRAINT ck_detection_road_end
+        CHECK (road_end IS NULL OR road_end IN ('north', 'south')),
+    CONSTRAINT ck_detection_yolo_class_pair
+        CHECK (
+            (yolo_class_id IS NULL AND yolo_class_name IS NULL)
+            OR (
+                yolo_class_id IS NOT NULL
+                AND yolo_class_id >= 0
+                AND yolo_class_name IS NOT NULL
+            )
+        )
 );
 COMMENT ON TABLE detection_events IS 'Every vehicle classified by YOLO inside a detection zone.';
+COMMENT ON COLUMN detection_events.track_id IS
+    'Camera-local tracker ID; source_event_id is the durable event idempotency key.';
+COMMENT ON COLUMN detection_events.passage_id IS
+    'Shared UUID linking North/South observations of one matched vehicle passage.';
+COMMENT ON COLUMN detection_events.road_end IS
+    'Effective North/South camera slot when the vehicle track was observed.';
+COMMENT ON COLUMN detection_events.yolo_class_id IS
+    'Confidence-weighted YOLO class ID, distinct from the normalized vehicle_classes foreign key.';
 
 -- Table 6. PairingRules -----------------------------------------------
 CREATE TABLE pairing_rules (
@@ -223,6 +252,7 @@ CREATE INDEX idx_detection_camera        ON detection_events (camera_id);
 CREATE INDEX idx_detection_class         ON detection_events (class_id);
 CREATE INDEX idx_detection_detected_at   ON detection_events (detected_at);
 CREATE INDEX idx_detection_flagged_by    ON detection_events (flagged_by);
+CREATE INDEX idx_detection_passage       ON detection_events (passage_id);
 CREATE INDEX idx_pairing_class_b         ON pairing_rules (class_b_id);
 CREATE INDEX idx_pairing_updated_by      ON pairing_rules (updated_by);
 CREATE INDEX idx_signal_started_at       ON signal_logs (started_at);

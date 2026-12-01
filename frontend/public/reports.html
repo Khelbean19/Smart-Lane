@@ -21,12 +21,13 @@
   <script crossorigin src="https://unpkg.com/react-dom@18.3.1/umd/react-dom.production.min.js"></script>
   <script src="https://unpkg.com/@babel/standalone@7.25.6/babel.min.js"></script>
   <script src="/session.js"></script>
+  <script src="/detection-events.js"></script>
   <script src="/clock.js"></script>
 
   <script type="text/babel">
 
     /* 
-    BACKEND: Lahat ng number na ginagamit sa page nato galing sa constants sa baba (STATS, HOURLY, AXIS, WAIT_BY_HOUR, WAIT_AXIS, EVENTS, PAGINATION).
+    BACKEND: Report chart constants are sample data; recent unique detections load from the authenticated API.
     REPLACE NYO YUNG CONSTANTS. DUN NYO ILAGAY YUNG API DATA.*/ 
     // BACKEND: STATS - Same format sa dashboard. Yung "tone" pumipili sa card color (orange, blue, green, yellow, red) Gawin nyong as is lang to.
     const STATS = [
@@ -72,19 +73,6 @@
     // BACKEND: REPORT_TYPES and ENDS - eto yung laman ng dropdowns sa filters. Pwede nyong dagdagan or bawasan.
     const REPORT_TYPES = ['Traffic volume', 'Average wait', 'Event history', 'Emergency activations'];
     const ENDS = ['Both ends', 'A / North', 'B / South'];
-
-    // BACKEND: EVENTS - events ng napiling date range, newest first (alam nyo nayan). Gawin nyong unique yung id (row key). YUNG decision kailangan exactly 'Go' or 'Wait' kase it picks the badge color. Yung wait ay string na may unit, ex. '12 s'.
-    const EVENTS = [
-      { id: 1, time: '15:24:08', end: 'A / North', vehicle: '4W · car', confidence: '98.4%', decision: 'Go', wait: '12 s' },
-      { id: 2, time: '15:24:06', end: 'B / South', vehicle: '2W · bicycle', confidence: '96.2%', decision: 'Wait', wait: '18 s' },
-      { id: 3, time: '15:24:04', end: 'A / North', vehicle: '2W · motorcycle', confidence: '95.7%', decision: 'Go', wait: '09 s' },
-      { id: 4, time: '15:24:02', end: 'B / South', vehicle: '2W · motorcycle', confidence: '94.8%', decision: 'Wait', wait: '22 s' },
-      { id: 5, time: '15:23:59', end: 'B / South', vehicle: '4W · car', confidence: '97.1%', decision: 'Wait', wait: '24 s' },
-      { id: 6, time: '14:42:18', end: 'A / North', vehicle: '4W · car', confidence: '97.6%', decision: 'Go', wait: '03 s' },
-    ];
-
-    // BACKEND: PAGINATION - showing at total ay para sa "Showing 1-6 of 1,240 events". Yung pages ay list ng page numbers, current ay yung active page.
-    const PAGINATION = { showing: '1–6', total: '1,240', pages: [1, 2], current: 1 };
 
     const { useEffect, useState } = React;
 
@@ -388,7 +376,7 @@
       const handleSubmit = (event) => {
         event.preventDefault();
         // BACKEND: ise send nyo yung values.from, values.to, values.type and values.end sa report endpoint dito.
-        // BACKEND: Pag success i update nyo yung STATS, HOURLY, WAIT_BY_HOUR and EVENTS base sa response.
+        // BACKEND: Report filters currently remain a separate analytics workflow.
       };
 
       return (
@@ -601,12 +589,16 @@
 
 
     function EventHistory() {
+      const { detections, loading, error } = (
+        window.smartLaneDetectionEvents.useRecentDetections()
+      );
+
       return (
         <section className="panel">
           <div className="panel__header panel__header--center">
-            <h2 className="panel__title">Event history</h2>
+            <h2 className="panel__title">Recent unique detections</h2>
             <p className="panel__meta">
-              Showing {PAGINATION.showing} of {PAGINATION.total} events
+              Showing {detections.length} of up to 10 · all time, both ends
             </p>
           </div>
 
@@ -614,58 +606,47 @@
             <table className="table">
               <thead>
                 <tr>
-                  <th>Time</th>
-                  <th>End</th>
-                  <th>Class</th>
+                  <th>Time (PHT)</th>
+                  <th>Camera / end(s)</th>
+                  <th>Vehicle</th>
                   <th>Confidence</th>
-                  <th>Decision</th>
-                  <th>Wait</th>
+                  <th>Re-ID</th>
                 </tr>
               </thead>
               <tbody>
-                {EVENTS.map((event) => (
-                  <tr key={event.id}>
-                    <td>{event.time}</td>
-                    <td>{event.end}</td>
-                    <td>{event.vehicle}</td>
-                    <td>{event.confidence}</td>
+                {detections.map((detection) => (
+                  <tr key={detection.identity_id}>
+                    <td>{window.smartLaneDetectionEvents.formatTime(detection.detected_at)}</td>
+                    <td>{detection.locations.join(' · ')}</td>
                     <td>
-                      <span className={`badge badge--${event.decision.toLowerCase()}`}>
-                        <span className="badge__dot" />
-                        {event.decision}
+                      {detection.class_code} · {detection.class_label}
+                      {detection.yolo_class_name
+                        ? ` · ${detection.yolo_class_name}`
+                        : ''}
+                    </td>
+                    <td>{(detection.confidence * 100).toFixed(1)}%</td>
+                    <td>
+                      <span className={`badge ${detection.reid_matched ? 'badge--go' : 'badge--soft'}`}>
+                        {detection.reid_matched ? 'Linked' : 'Not linked'}
                       </span>
                     </td>
-                    <td>{event.wait}</td>
                   </tr>
                 ))}
+                {loading && detections.length === 0 && (
+                  <tr><td colSpan="5">Loading recent detections…</td></tr>
+                )}
+                {!loading && error && detections.length === 0 && (
+                  <tr><td colSpan="5" role="alert">{error}</td></tr>
+                )}
+                {!loading && !error && detections.length === 0 && (
+                  <tr><td colSpan="5">No vehicle detections recorded yet.</td></tr>
+                )}
+                {error && detections.length > 0 && (
+                  <tr><td colSpan="5" role="status">Refresh failed: {error}</td></tr>
+                )}
               </tbody>
             </table>
           </div>
-
-          {/* 
-            BACKEND: Lagyan nyo ng onClick yung Previous, page numbers and Next. I update nyo yung PAGINATION.current pag nag change ng page.
-          */}
-          <nav className="pagination" aria-label="Pagination">
-            <button type="button" className="pagination__item" disabled={PAGINATION.current === 1}>
-              ‹ Previous
-            </button>
-            {PAGINATION.pages.map((page) => (
-              <button
-                key={page}
-                type="button"
-                className={`pagination__item${page === PAGINATION.current ? ' is-active' : ''}`}
-              >
-                {page}
-              </button>
-            ))}
-            <button
-              type="button"
-              className="pagination__item"
-              disabled={PAGINATION.current === PAGINATION.pages.length}
-            >
-              Next ›
-            </button>
-          </nav>
         </section>
       );
     }
