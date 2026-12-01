@@ -22,40 +22,14 @@
   <script src="https://unpkg.com/@babel/standalone@7.25.6/babel.min.js"></script>
   <script src="/session.js"></script>
   <script src="/detection-events.js"></script>
+  <script src="/report-stats.js"></script>
   <script src="/clock.js"></script>
 
   <script type="text/babel">
 
-    /* 
-    BACKEND: Dashboard chart constants are sample data; recent vehicle detections load from the authenticated API.
-    REPLACE NYO YUNG CONSTANTS. GAWIN NYO DUN NYO ILAGAY YUNG API DATA.*/ 
-    // BACKEND: STATS - Gain nyo string lagi yung  label, value and note as strings. Yung "tone" pumipili sa card color (orange, blue, green, yellow, red) Gawin nyong as is lang to.
-    const STATS = [
-      { label: 'Vehicles today', value: '1,240', note: '08:00-15:24 · Both ends', tone: 'orange' },
-      { label: '2W : 4W split', value: '60% : 40%', note: '744 2W / 496 4W', tone: 'blue' },
-      { label: 'Average wait', value: '18s', note: 'Across both directions', tone: 'green' },
-      { label: 'Maximum wait', value: '46s', note: 'Recorded at 10:18', tone: 'yellow' },
-      { label: 'Emergency activations', value: '02', note: 'Simulated events · Resolved', tone: 'red' },
-    ];
-
-    // BACKEND: HOURLY - one row per hour. Yunng hour ay 'HH:00' string, twoW and fourW naman ay numbers. Bar heights are computed from these, no styling needed.
-    const HOURLY = [
-      { hour: '08:00', twoW: 43, fourW: 27 },
-      { hour: '09:00', twoW: 78, fourW: 52 },
-      { hour: '10:00', twoW: 125, fourW: 95 },
-      { hour: '11:00', twoW: 100, fourW: 60 },
-      { hour: '12:00', twoW: 70, fourW: 40 },
-      { hour: '13:00', twoW: 115, fourW: 85 },
-      { hour: '14:00', twoW: 138, fourW: 92 },
-      { hour: '15:00', twoW: 75, fourW: 45 },
-    ];
-
-    // BACKEND: Kung yung isa sa mga hour's total (twoW + fourW) kaya lumagpas above 240, i raise AXIS_MAX and i update AXIS para ma match (highest value first, evenly spaced, ending at 0).
-    const AXIS = [240, 180, 120, 60, 0];
-    const AXIS_MAX = 240;
-
-    // BACKEND: PEAK - the hour with the highest total (twoW + fourW). Yung vehicles ay number, hour namna naka ganitong format 'HH:00', yung share is yung 2W percentage ng hour nayon as a string like '60%'.
-    const PEAK = { vehicles: 230, hour: '14:00', share: '60%' };
+    // Vehicles, 2W:4W split, hourly chart, peak and emergency activations come from
+    // /api/v1/reports/summary (today, PHT). Average and maximum wait are still sample
+    // values (see report-stats.js) because wait times are not recorded yet.
 
     const { useEffect, useState } = React;
 
@@ -305,10 +279,15 @@
     }
 
 
-    function StatCards() {
+    function StatCards({ summary }) {
+      const stats = window.smartLaneReportStats.buildStats(
+        summary,
+        'Vehicles today',
+        'Today (PHT) · Both ends',
+      );
       return (
         <section className="stats">
-          {STATS.map((stat) => (
+          {stats.map((stat) => (
             <article key={stat.label} className={`stat-card stat-card--${stat.tone}`}>
               <p className="stat-card__label">{stat.label}</p>
               <p className="stat-card__value">{stat.value}</p>
@@ -320,14 +299,15 @@
     }
 
 
-    function TrafficChart() {
+    function TrafficChart({ summary, error }) {
+      const { hourly, axis, axisMax } = window.smartLaneReportStats.buildChart(summary);
       return (
         <section className="panel">
           <div className="panel__header">
             <div>
 
               <h2 className="panel__title">Traffic volume by hour</h2>
-              <p className="panel__subtitle">Both ends · 1,240 vehicles classified</p>
+              <p className="panel__subtitle">Both ends · {summary ? summary.total_vehicles : 0} vehicles classified</p>
             </div>
 
             <span className="badge badge--soft">
@@ -346,30 +326,30 @@
             <div className="chart__scroll">
               <div className="chart__body">
                 <div className="chart__axis">
-                  {AXIS.map((value) => (
+                  {axis.map((value) => (
                     <span key={value}>{value}</span>
                   ))}
                 </div>
 
                 <div className="chart__plot">
                   <div className="chart__grid" aria-hidden="true">
-                    {AXIS.map((value) => (
+                    {axis.map((value) => (
                       <span key={value} className="chart__gridline" />
                     ))}
                   </div>
 
                   <div className="chart__bars">
-                    {HOURLY.map((item) => (
+                    {hourly.map((item) => (
                       <div key={item.hour} className="chart__col">
                         <div className="chart__stack">
                           <span
                             className="chart__bar chart__bar--4w"
-                            style={{ height: `${(item.fourW / AXIS_MAX) * 100}%` }}
+                            style={{ height: `${(item.fourW / axisMax) * 100}%` }}
                             title={`${item.hour} · 4W: ${item.fourW}`}
                           />
                           <span
                             className="chart__bar chart__bar--2w"
-                            style={{ height: `${(item.twoW / AXIS_MAX) * 100}%` }}
+                            style={{ height: `${(item.twoW / axisMax) * 100}%` }}
                             title={`${item.hour} · 2W: ${item.twoW}`}
                           />
                         </div>
@@ -382,12 +362,18 @@
             </div>
 
 
-            <p className="chart__footnote">Sample data (08:00-15:24)</p>
+            {error && <p className="chart__footnote" role="alert">{error}</p>}
+            {!error && summary && hourly.length === 0 && (
+              <p className="chart__footnote">No vehicles detected today yet.</p>
+            )}
+            {!error && (!summary || hourly.length > 0) && (
+              <p className="chart__footnote">Hour of day · PHT · today</p>
+            )}
           </div>
 
           <p className="peak">
             <BarsIcon />
-            Peak volume: {PEAK.vehicles} vehicles at {PEAK.hour} · {PEAK.share} classified as 2W
+            {window.smartLaneReportStats.describePeak(summary)}
           </p>
         </section>
       );
@@ -461,14 +447,15 @@
 
 
     function App() {
+      const { summary, error } = window.smartLaneReportStats.useSummary(null, 30000);
       return (
         <div className="page page--dashboard">
           <Sidebar />
           <main className="main">
             <Topbar />
             <div className="content">
-              <StatCards />
-              <TrafficChart />
+              <StatCards summary={summary} />
+              <TrafficChart summary={summary} error={error} />
               <RecentEvents />
             </div>
           </main>
