@@ -241,7 +241,11 @@ For an existing database, apply the upgrade scripts through pgAdmin or execute:
 ```powershell
 Get-Content backend\scripts\upgrade_camera_assignments.sql -Raw | docker compose exec -T db psql -U postgres -d smartlane-db
 Get-Content backend\scripts\upgrade_camera_preprocessing.sql -Raw | docker compose exec -T db psql -U postgres -d smartlane-db
+Get-Content backend\scripts\upgrade_emergency_events_nullable_event.sql -Raw | docker compose exec -T db psql -U postgres -d smartlane-db
 ```
+
+The emergency-events upgrade is required for Live Control's manual Emergency
+clear action, which stores an emergency event without a detection `event_id`.
 
 The schema contains no guaranteed initial login account. Create the first
 administrator through the database as Argon2-protected password data. Use the
