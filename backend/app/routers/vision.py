@@ -27,16 +27,21 @@ is pending rather than that the database write failed.
 
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
 
 from ..schemas.camera import ApplyCameraAssignments
 from ..schemas.vision import (
+    BackendInferenceStatusResponse,
     CameraAssignmentsResponse,
     CameraPreprocessingResponse,
     CameraPreprocessingSettingsUpdate,
     CameraSlotsResponse,
-    InferenceStatusResponse,
+)
+from ..logic.decision import DecisionModule
+from ..logic.signal_controller import (
+    SignalController,
+    SignalControllerUnavailable,
 )
 from ..services.camera_repository import (
     CameraDatabaseUnavailable,
@@ -53,9 +58,18 @@ from ..services.vision_worker_client import (
 )
 from ..vision.pipeline import get_global_frame_cap, validate_preprocessing_settings
 from .auth import get_admin_user, get_current_user
+from .live_control import get_signal_controller
 
 
 router = APIRouter()
+
+
+def get_decision_module(request: Request) -> DecisionModule:
+    """Return the process-wide decision module configured at startup."""
+    decision_module = getattr(request.app.state, "decision_module", None)
+    if not isinstance(decision_module, DecisionModule):
+        raise RuntimeError("DecisionModule is not configured on the FastAPI app.")
+    return decision_module
 
 
 def get_vision_worker_client() -> VisionWorkerClient:
@@ -257,6 +271,7 @@ def build_camera_slots_response(
     tags=["Vision"],
 )
 async def get_vision_camera_slots(
+    request: Request,
     current_user: Annotated[dict[str, Any], Depends(get_current_user)],
     repository: Annotated[CameraRepository, Depends(get_camera_repository)],
     client: Annotated[VisionWorkerClient, Depends(get_vision_worker_client)],
@@ -277,6 +292,7 @@ async def get_vision_camera_slots(
             repository, client, cameras, slots, retry_failed=False
         )
         cameras, slots = repository.read_state()
+        get_decision_module(request).update_camera_slots(slots)
         global_width, global_height = get_global_frame_cap()
     except CameraDatabaseUnavailable as error:
         raise HTTPException(status_code=503, detail=str(error)) from error
@@ -295,6 +311,7 @@ async def get_vision_camera_slots(
     tags=["Vision"],
 )
 async def update_vision_camera_slots(
+    request: Request,
     update: ApplyCameraAssignments,
     current_user: Annotated[dict[str, Any], Depends(get_admin_user)],
     repository: Annotated[CameraRepository, Depends(get_camera_repository)],
@@ -322,6 +339,7 @@ async def update_vision_camera_slots(
             repository, client, cameras, slots, retry_failed=True
         )
         cameras, slots = repository.read_state()
+        get_decision_module(request).update_camera_slots(slots)
         global_width, global_height = get_global_frame_cap()
     except CameraDatabaseUnavailable as error:
         raise HTTPException(status_code=503, detail=str(error)) from error
@@ -398,16 +416,25 @@ async def update_camera_preprocessing_settings(
 
 @router.get(
     "/api/v1/vision/inference/status",
-    response_model=InferenceStatusResponse,
+    response_model=BackendInferenceStatusResponse,
     tags=["Vision"],
 )
 async def get_vision_inference_status(
-    current_user: Annotated[dict[str, Any], Depends(get_current_user)],
+    _: Annotated[dict[str, Any], Depends(get_current_user)],
     client: Annotated[VisionWorkerClient, Depends(get_vision_worker_client)],
+    decision_module: Annotated[DecisionModule, Depends(get_decision_module)],
+    signal_controller: Annotated[SignalController, Depends(get_signal_controller)],
 ) -> dict[str, Any]:
-    """Return worker inference snapshots through the authenticated API."""
+    """Return worker snapshots, live detections, and current virtual signals."""
     try:
-        return await client.get_inference_status()
+        inference_status = await client.get_inference_status()
+        response = {
+            **inference_status,
+            **decision_module.update_inference_status(inference_status),
+        }
+        return signal_controller.apply_to_inference_response(response)
+    except SignalControllerUnavailable as error:
+        raise HTTPException(status_code=503, detail=str(error)) from error
     except VisionWorkerResponseError as error:
         status_code = 503 if error.status_code == 503 else 502
         raise HTTPException(

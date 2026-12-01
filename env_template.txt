@@ -23,7 +23,7 @@ VISION_MAX_FRAME_WIDTH=640
 VISION_MAX_FRAME_HEIGHT=640
 
 # REQUIRED
-VISION_MODEL_PATH=./backend/models_weights/yolo26n.pt  # use yolo26s.pt for small model instead of nano
+VISION_MODEL_PATH=./backend/models_weights/yolo26n.onnx
 
 # Model settings (comment to omit and run Vision Worker with default model parameters)
 # VISION_MODEL_DEVICE=

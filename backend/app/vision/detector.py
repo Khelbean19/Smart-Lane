@@ -10,9 +10,6 @@ from loguru import logger
 from ultralytics import YOLO
 
 
-MODELS_DIR = Path(__file__).resolve().parents[3] / "backend" / "models_weights"
-
-
 class DetectorConfig(TypedDict):
     model_path: str
     confidence: float
@@ -64,11 +61,11 @@ def _unit_interval_float(name: str, default: float) -> float:
 
 def get_detector_config() -> DetectorConfig:
     model_path_value = os.getenv("VISION_MODEL_PATH")
-    model_path = (
-        model_path_value.strip()
-        if model_path_value and model_path_value.strip()
-        else str(MODELS_DIR / "yolo26n.pt")
-    )
+    if not model_path_value or not model_path_value.strip():
+        raise RuntimeError(
+            "VISION_MODEL_PATH is required and must point to a model file."
+        )
+    model_path = model_path_value.strip()
     device_value = os.getenv("VISION_MODEL_DEVICE")
     device = device_value.strip() if device_value and device_value.strip() else "cpu"
     classes_value = os.getenv("VISION_MODEL_CLASSES")
@@ -92,7 +89,7 @@ def get_detector_config() -> DetectorConfig:
 
     return {
         "model_path": model_path,
-        "confidence": _unit_interval_float("VISION_CONFIDENCE_THRESHOLD", 0.4),
+        "confidence": _unit_interval_float("VISION_CONFIDENCE_THRESHOLD", 0.1),
         "iou": _unit_interval_float("VISION_IOU_THRESHOLD", 0.5),
         "image_size": _positive_int("VISION_MODEL_IMAGE_SIZE", 640),
         "device": device,
@@ -106,7 +103,7 @@ class YOLODetector:
         self,
         model_path: str | Path,
         *,
-        confidence: float = 0.4,
+        confidence: float = 0.1,
         iou: float = 0.5,
         image_size: int = 640,
         device: str = "cpu",
@@ -140,6 +137,7 @@ class YOLODetector:
             iou=self.iou,
             imgsz=self.image_size,
             device=self.device,
+            dnn=False,
             classes=self.classes,
             verbose=False,
         )
@@ -170,6 +168,7 @@ class YOLODetector:
                 iou=self.iou,
                 imgsz=self.image_size,
                 device=self.device,
+                dnn=False,
                 classes=self.classes,
                 verbose=False,
             )

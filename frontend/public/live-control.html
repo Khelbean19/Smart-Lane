@@ -25,37 +25,13 @@
 
   <script type="text/babel">
 
-    /* 
-    BACKEND: Lahat ng data sa page nato galing sa constants sa baba (EMERGENCY, SIGNALS, DECISION, DETECTIONS, MODES).
-    REPLACE NYO YUNG CONSTANTS. DUN NYO ILAGAY YUNG API DATA.*/ 
-    // BACKEND: EMERGENCY - Pag active: true magiging red yung banner. Yung title and text ay strings lang.
+    // Emergency clear status is driven by the backend control state.
     const EMERGENCY = {
-      active: false,
       title: 'No emergency priority active',
-      text: 'Last clear completed at 14:42:48 · Corridor returned to automatic.',
+      text: 'Emergency clearance is inactive.',
     };
 
-    // BACKEND: SIGNALS - isa per end (A and B). Yung light ay 'red', 'yellow' or 'green'. YUNG decision kailangan exactly 'Go' or 'Wait' kase eto pumipili ng card color. Yung waiting2w and waiting4w ay numbers.
-    const SIGNALS = [
-      { id: 'a', name: 'Camera A · North end', light: 'green', state: 'Green · Go', decision: 'Go', waiting2w: 2, waiting4w: 1 },
-      { id: 'b', name: 'Camera B · South end', light: 'red', state: 'Red · Wait', decision: 'Wait', waiting2w: 3, waiting4w: 1 },
-    ];
-
-    // BACKEND: DECISION - Yung seconds ay natitirang seconds bago mag change ng decision. Yung progress ay number from 0 to 100 para sa bar.
-    const DECISION = { direction: 'A: North → B: South', pairing: '2W + 2W', seconds: 18, progress: 35 };
-
-    // BACKEND: DETECTIONS - latest detections, newest first (alam nyo nayan). Gawin nyong unique yung id (eto gagamitin as row key). YUNG decision kailangan exactly 'Go' or 'Wait' kase it picks the badge color. Yung time is HH:MM:SS in PHT.
-    const DETECTIONS = [
-      { id: 1, time: '15:24:08', end: 'A / North', vehicle: '4W · car', confidence: '98.4%', decision: 'Go' },
-      { id: 2, time: '15:24:06', end: 'B / South', vehicle: '2W · bicycle', confidence: '96.2%', decision: 'Wait' },
-      { id: 3, time: '15:24:04', end: 'A / North', vehicle: '2W · motorcycle', confidence: '95.7%', decision: 'Go' },
-      { id: 4, time: '15:24:02', end: 'B / South', vehicle: '2W · motorcycle', confidence: '94.8%', decision: 'Wait' },
-      { id: 5, time: '15:23:59', end: 'B / South', vehicle: '4W · van', confidence: '97.1%', decision: 'Wait' },
-      { id: 6, time: '15:23:56', end: 'A / North', vehicle: '2W · bicycle', confidence: '96.8%', decision: 'Go' },
-      { id: 7, time: '15:23:55', end: 'A / North', vehicle: '2W · bicycle', confidence: '96.8%', decision: 'Go' },
-    ];
-
-    // BACKEND: MODES - 'Manual' or 'Automatic' lang to.
+    // The tabs are local selectors; only command buttons change backend state.
     const MODES = ['Manual', 'Automatic'];
     const VISION_WORKER_URL = 'http://127.0.0.1:8001';
 
@@ -524,54 +500,201 @@
     }
 
 
-    function EmergencyBanner() {
+    function EmergencyBanner({ controlState }) {
+      const active = controlState?.mode === 'EMERGENCY';
+      const title = active ? 'Emergency clear active' : EMERGENCY.title;
+      const text = active
+        ? `Both ends are set to Wait · Automatic resumes in ${controlState.remaining_seconds ?? 0}s.`
+        : EMERGENCY.text;
       return (
-        <section className={`alert-banner${EMERGENCY.active ? ' alert-banner--emergency' : ''}`}>
-          {EMERGENCY.active ? <SirenIcon /> : <ShieldCheckIcon />}
+        <section className={`alert-banner${active ? ' alert-banner--emergency' : ''}`}>
+          {active ? <SirenIcon /> : <ShieldCheckIcon />}
           <p>
-            <span className="alert-banner__title">{EMERGENCY.title}</span>
-            <span className="alert-banner__text">{EMERGENCY.text}</span>
+            <span className="alert-banner__title">{title}</span>
+            <span className="alert-banner__text">{text}</span>
           </p>
         </section>
       );
     }
 
 
-    function SignalCards() {
+    function SignalCards({ trafficControl, inferenceError }) {
+      const initialSignals = [
+        {
+          end: 'north',
+          label: 'North End',
+          light: inferenceError ? 'red' : 'green',
+          decision: inferenceError ? 'Wait' : 'Go',
+          waiting_counts: {},
+        },
+        {
+          end: 'south',
+          label: 'South End',
+          light: 'red',
+          decision: 'Wait',
+          waiting_counts: {},
+        },
+      ];
+      const signals = trafficControl?.signals?.length
+        ? trafficControl.signals
+        : initialSignals;
+      const seconds = trafficControl?.next_change_seconds;
+
       return (
         <section className="signal-grid">
-          {SIGNALS.map((signal) => (
+          {signals.map((signal) => (
             <article
-              key={signal.id}
+              key={signal.end}
               className={`signal-box signal-box--${signal.decision.toLowerCase()}`}
             >
-              <p className="signal-box__name">{signal.name}</p>
+              <p className="signal-box__name">{signal.label}</p>
               <div className="signal-box__row">
                 <MiniLight active={signal.light} />
-                <p className="signal-box__state">{signal.state}</p>
+                <p className="signal-box__state">
+                  {signal.light} · {signal.decision}
+                </p>
               </div>
               <p className="signal-box__waiting">
-                Waiting: 2W {signal.waiting2w} · 4W {signal.waiting4w}
+                Vehicles: {Object.entries(signal.waiting_counts || {})
+                  .map(([classCode, count]) => `${classCode} ${count}`)
+                  .join(' · ') || 'None detected'}
               </p>
             </article>
           ))}
 
           <article className="decision-card">
             <p className="decision-card__label">Current decision</p>
-            <p className="decision-card__value">{DECISION.direction}</p>
+            <p className="decision-card__value">
+              {trafficControl?.direction || (inferenceError ? 'Both ends Wait' : 'North → South')}
+            </p>
             <div className="decision-card__row">
               <div>
-                <p className="decision-card__note">Pairing allowed: {DECISION.pairing}</p>
-                <p className="decision-card__note">Next change in:</p>
+                {trafficControl?.mode && (
+                  <p className="decision-card__note">
+                    Mode: {trafficControl.mode === 'EMERGENCY'
+                      ? 'Emergency'
+                      : trafficControl.mode === 'MANUAL' ? 'Manual override' : 'Automatic'}
+                  </p>
+                )}
+                <p className="decision-card__note">
+                  Pairing: {trafficControl?.pairing
+                    || (inferenceError ? 'Unavailable' : 'Waiting for live status')}
+                </p>
+                <p className="decision-card__note">
+                  {trafficControl?.reason || (inferenceError
+                    ? 'Automatic control is unavailable.'
+                    : 'Initial North-end priority')}
+                </p>
+                <p className="decision-card__note">
+                  {seconds === null || seconds === undefined
+                    ? 'No scheduled change'
+                    : 'Next change in:'}
+                </p>
               </div>
-              <p className="decision-card__seconds">{DECISION.seconds}s</p>
+              <p className="decision-card__seconds">
+                {seconds === null || seconds === undefined ? '—' : `${seconds}s`}
+              </p>
             </div>
             <span className="progress">
-              <span className="progress__bar" style={{ width: `${DECISION.progress}%` }} />
+              <span
+                className="progress__bar"
+                style={{ width: `${trafficControl?.progress || 0}%` }}
+              />
             </span>
           </article>
         </section>
       );
+    }
+
+    function TrafficControlWarning({ trafficControl, inferenceError }) {
+      const warning = trafficControl?.warning || (inferenceError
+        ? `Live camera status is unavailable: ${inferenceError} Manual Override is recommended.`
+        : null);
+      if (!warning || (trafficControl && trafficControl.automatic_available)) {
+        return null;
+      }
+      const manualActive = trafficControl?.mode === 'MANUAL'
+        || trafficControl?.mode === 'EMERGENCY';
+      const detail = manualActive
+        ? `${warning} Manual control remains active and will return to Automatic when its timer expires.`
+        : warning;
+
+      return (
+        <section className="alert-banner alert-banner--emergency" role="alert" aria-live="assertive">
+          <SirenIcon />
+          <p>
+            <span className="alert-banner__title">
+              {manualActive ? 'Automatic signals paused · Manual override active' : 'Automatic signals paused'}
+            </span>
+            <span className="alert-banner__text">{detail}</span>
+          </p>
+        </section>
+      );
+    }
+
+    function buildTrafficControlView(automaticControl, controlState, inferenceError) {
+      if (
+        !controlState
+        || controlState.mode === 'AUTO'
+        || !controlState.signal_a
+        || !controlState.signal_b
+      ) {
+        return automaticControl;
+      }
+
+      const signalsByEnd = Object.fromEntries(
+        (automaticControl?.signals || []).map((signal) => [signal.end, signal]),
+      );
+      const signalAIsGreen = controlState.signal_a === 'GREEN';
+      const signalBIsGreen = controlState.signal_b === 'GREEN';
+      const signals = [
+        {
+          ...(signalsByEnd.north || {}),
+          end: 'north',
+          label: signalsByEnd.north?.label || 'North End',
+          light: signalAIsGreen ? 'green' : 'red',
+          decision: signalAIsGreen ? 'Go' : 'Wait',
+          waiting_counts: signalsByEnd.north?.waiting_counts || {},
+        },
+        {
+          ...(signalsByEnd.south || {}),
+          end: 'south',
+          label: signalsByEnd.south?.label || 'South End',
+          light: signalBIsGreen ? 'green' : 'red',
+          decision: signalBIsGreen ? 'Go' : 'Wait',
+          waiting_counts: signalsByEnd.south?.waiting_counts || {},
+        },
+      ];
+      const direction = signalAIsGreen && signalBIsGreen
+        ? 'North ↔ South'
+        : signalAIsGreen ? 'North → South'
+          : signalBIsGreen ? 'South → North' : 'Both ends Wait';
+      const timeoutSeconds = controlState.timeout_seconds || 1;
+      const remainingSeconds = controlState.remaining_seconds ?? 0;
+
+      return {
+        ...(automaticControl || {
+          automatic_available: false,
+          warning: inferenceError
+            ? `Live camera status is unavailable: ${inferenceError} Manual Override is recommended.`
+            : null,
+        }),
+        mode: controlState.mode,
+        action: controlState.action,
+        expires_at: controlState.expires_at,
+        remaining_seconds: remainingSeconds,
+        signals,
+        direction,
+        pairing: controlState.mode === 'EMERGENCY' ? 'Emergency clear' : 'Manual override',
+        reason: controlState.reason || 'Manual signal command is active.',
+        next_change_seconds: remainingSeconds,
+        progress: Math.max(
+          0,
+          Math.min(100, Math.round(
+            ((timeoutSeconds - remainingSeconds) / timeoutSeconds) * 100,
+          )),
+        ),
+      };
     }
 
 
@@ -728,16 +851,123 @@
     }
 
 
-    function ManualControl() {
-      // BACKEND: Yung mode ay 'Manual' or 'Automatic'. Eto yung ise send nyo sa controller pag pinindot yung tabs.
-      // BACKEND: Yung minutes ang manual timeout (1 to 5). Pag nag end yung timeout dapat bumalik sa Automatic.
+    function ManualControl({
+      controlState,
+      trafficControl,
+      inferenceError,
+      stateError,
+      canControl,
+      onStateChange,
+    }) {
       const [mode, setMode] = useState('Manual');
       const [minutes, setMinutes] = useState(2);
+      const [submitting, setSubmitting] = useState(false);
+      const [actionError, setActionError] = useState('');
+      const [actionMessage, setActionMessage] = useState('');
+      const [pendingMode, setPendingMode] = useState(null);
+      const activeMode = controlState?.mode || trafficControl?.mode || 'AUTO';
+      const displayMode = pendingMode || activeMode;
+      const modeClass = displayMode === 'EMERGENCY'
+        ? 'control-card--emergency'
+        : displayMode === 'MANUAL' ? 'control-card--manual' : 'control-card--automatic';
+      const modeLabel = submitting && mode === 'Automatic' && activeMode !== 'AUTO'
+        ? 'Returning to Automatic…'
+        : pendingMode === 'EMERGENCY'
+          ? 'Applying Emergency clear…'
+          : pendingMode === 'MANUAL'
+            ? 'Applying manual override…'
+            : activeMode === 'EMERGENCY'
+              ? 'Emergency clear active'
+              : activeMode === 'MANUAL'
+                ? 'Manual override active'
+                : 'Automatic control active';
+      const signals = trafficControl?.signals?.length
+        ? trafficControl.signals
+        : [
+          {
+            end: 'north',
+            label: 'North End',
+            light: inferenceError ? 'red' : 'green',
+            decision: inferenceError ? 'Wait' : 'Go',
+          },
+          {
+            end: 'south',
+            label: 'South End',
+            light: 'red',
+            decision: 'Wait',
+          },
+        ];
+      const decisionDirection = trafficControl?.direction
+        || (inferenceError ? 'Both ends Wait' : 'North → South');
+      const decisionReason = trafficControl?.reason
+        || (inferenceError ? 'Automatic control is unavailable.' : 'Initial North-end priority.');
+      const controlWarning = trafficControl?.warning || (inferenceError
+        ? `Live camera status is unavailable: ${inferenceError}`
+        : null);
+
+      async function sendCommand(url, options, successMessage, nextMode) {
+        setSubmitting(true);
+        setPendingMode(nextMode === 'AUTO' ? null : nextMode);
+        setActionError('');
+        setActionMessage('');
+        try {
+          const response = await window.smartLaneSession.authenticatedFetch(url, options);
+          const body = await response.json();
+          if (!response.ok) {
+            throw new Error(body.detail || `Signal command failed (HTTP ${response.status}).`);
+          }
+          onStateChange(body);
+          setActionMessage(successMessage);
+        } catch (error) {
+          console.error(error);
+          setActionError(error.message);
+        } finally {
+          setSubmitting(false);
+          setPendingMode(null);
+        }
+      }
+
+      function applyAction(action, successMessage) {
+        return sendCommand(
+          '/api/v1/live-control/actions',
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ action, timeout_minutes: minutes }),
+          },
+          successMessage,
+          action === 'EMERGENCY_CLEAR' ? 'EMERGENCY' : 'MANUAL',
+        );
+      }
+
+      function returnToAutomatic() {
+        setMode('Automatic');
+        return sendCommand(
+          '/api/v1/live-control/automatic',
+          { method: 'POST' },
+          'Automatic signal control resumed.',
+          'AUTO',
+        );
+      }
 
       return (
-        <section className="panel">
-          <h2 className="panel__title">Manual control</h2>
-          <p className="panel__subtitle">Virtual signal commands only</p>
+        <section className={`panel control-card ${modeClass}`}>
+          <h2 className="panel__title">Signal control</h2>
+          <p className="panel__subtitle">Automatic status and manual overrides</p>
+          <p
+            className={`control-card__mode control-card__mode--${displayMode.toLowerCase()}`}
+            role="status"
+          >
+            {modeLabel}
+          </p>
+          {(stateError || actionError) && (
+            <p className="camera__message camera__message--error" role="alert">
+              {actionError || stateError}
+            </p>
+          )}
+          {actionMessage && (
+            <p className="camera__message" role="status">{actionMessage}</p>
+          )}
 
           <div className="segmented">
             {MODES.map((item) => (
@@ -753,54 +983,134 @@
             ))}
           </div>
 
-          {/* 
-            BACKEND: Lagyan nyo ng onClick lahat ng buttons dito (Allow A, Allow B, Stop Both, Return to Automatic, Emergency clear).
-            Virtual signal commands lang to kase simulation (alam nyo nayan).
-          */}
-          <div className="control-list">
-            <button type="button" className="action-button action-button--light action-button--full">
-              <ArrowDownIcon />
-              Allow A · North → South
-            </button>
-            <button type="button" className="action-button action-button--light action-button--full">
-              <ArrowUpIcon />
-              Allow B · South → North
-            </button>
-            <button type="button" className="action-button action-button--light action-button--full">
-              <StopIcon />
-              Stop Both
-            </button>
-            <button type="button" className="action-button action-button--teal action-button--full">
-              <RefreshIcon />
-              Return to Automatic
-            </button>
-            <button type="button" className="action-button action-button--red action-button--full">
-              <SirenIcon />
-              Emergency clear
-            </button>
-          </div>
+          {mode === 'Automatic' ? (
+            <div className="control-status">
+              <div className="control-status__signals" aria-label="Current road-end signal status">
+                {signals.map((signal) => (
+                  <div
+                    key={signal.end}
+                    className={`control-status__signal signal-box signal-box--${signal.decision.toLowerCase()}`}
+                  >
+                    <p className="signal-box__name">{signal.label}</p>
+                    <div className="signal-box__row">
+                      <MiniLight
+                        active={signal.light || (signal.decision === 'Go' ? 'green' : 'red')}
+                      />
+                      <p className="signal-box__state">{signal.decision}</p>
+                    </div>
+                  </div>
+                ))}
+              </div>
+              <div className="control-status__decision">
+                <p className="control-status__label">Current decision</p>
+                <p className="control-status__direction">{decisionDirection}</p>
+                <p className="control-status__reason">{decisionReason}</p>
+                {((!trafficControl || !trafficControl.automatic_available) || inferenceError)
+                  && controlWarning && (
+                  <p className="control-status__warning" role="status">
+                    {controlWarning}
+                  </p>
+                )}
+              </div>
+            </div>
+          ) : (
+            <>
+              <div className="control-list">
+                <button
+                  type="button"
+                  className="action-button action-button--light action-button--full"
+                  disabled={!canControl || submitting}
+                  onClick={() => applyAction('FORCE_A', 'North → South granted.')}
+                >
+                  <ArrowDownIcon />
+                  Allow A · North → South
+                </button>
+                <button
+                  type="button"
+                  className="action-button action-button--light action-button--full"
+                  disabled={!canControl || submitting}
+                  onClick={() => applyAction('FORCE_B', 'South → North granted.')}
+                >
+                  <ArrowUpIcon />
+                  Allow B · South → North
+                </button>
+                <button
+                  type="button"
+                  className="action-button action-button--light action-button--full"
+                  disabled={!canControl || submitting}
+                  onClick={() => applyAction('ALL_RED', 'Both ends set to Wait.')}
+                >
+                  <StopIcon />
+                  Stop Both
+                </button>
+                <button
+                  type="button"
+                  className="action-button action-button--teal action-button--full"
+                  disabled={!canControl || submitting || activeMode === 'AUTO'}
+                  onClick={returnToAutomatic}
+                >
+                  <RefreshIcon />
+                  Return to Automatic
+                </button>
+                <button
+                  type="button"
+                  className="action-button action-button--red action-button--full"
+                  disabled={!canControl || submitting}
+                  onClick={() => applyAction(
+                    'EMERGENCY_CLEAR',
+                    'Emergency clear active; both ends set to Wait.',
+                  )}
+                >
+                  <SirenIcon />
+                  Emergency clear
+                </button>
+              </div>
 
-          <div className="range-block">
-            <p className="range-block__label">
-              Manual timeout: {minutes} {minutes === 1 ? 'min' : 'mins'}
+              <div className="range-block">
+                <p className="range-block__label">
+                  Manual timeout: {minutes} {minutes === 1 ? 'min' : 'mins'}
+                </p>
+                <input
+                  type="range"
+                  className="range"
+                  min="1"
+                  max="5"
+                  step="1"
+                  value={minutes}
+                  onChange={(event) => setMinutes(Number(event.target.value))}
+                  aria-label="Manual timeout in minutes"
+                  disabled={submitting}
+                />
+              </div>
+            </>
+          )}
+          {!canControl && (
+            <p className="camera__message" role="status">
+              Manual signal control is available to Administrators and Traffic Enforcers.
             </p>
-            <input
-              type="range"
-              className="range"
-              min="1"
-              max="5"
-              step="1"
-              value={minutes}
-              onChange={(event) => setMinutes(Number(event.target.value))}
-              aria-label="Manual timeout in minutes"
-            />
-          </div>
+          )}
         </section>
       );
     }
 
 
-    function LiveDetections() {
+    function formatDetectionTime(timestamp) {
+      return new Date(timestamp * 1000).toLocaleTimeString('en-PH', {
+        timeZone: 'Asia/Manila',
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit',
+        hour12: false,
+      });
+    }
+
+    function LiveDetections({ inferenceStatus, inferenceError, cameraState }) {
+      const detections = inferenceStatus?.live_detections || [];
+      const feedUnavailable = inferenceStatus?.decision_feed_available === false;
+      const emptyMessage = feedUnavailable
+        ? inferenceStatus.decision_feed_error || 'Live detections are unavailable.'
+        : inferenceError || 'Waiting for vehicle detections.';
+
       return (
         <section className="panel">
           <div className="panel__header panel__header--center">
@@ -823,20 +1133,29 @@
                 </tr>
               </thead>
               <tbody>
-                {DETECTIONS.map((detection) => (
-                  <tr key={detection.id}>
-                    <td>{detection.time}</td>
-                    <td>{detection.end}</td>
-                    <td>{detection.vehicle}</td>
-                    <td>{detection.confidence}</td>
-                    <td>
-                      <span className={`badge badge--${detection.decision.toLowerCase()}`}>
-                        <span className="badge__dot" />
-                        {detection.decision}
-                      </span>
-                    </td>
-                  </tr>
-                ))}
+                {detections.map((detection) => {
+                  const slot = cameraState?.slots.find(
+                    (item) => item.camera_id === detection.camera_id,
+                  );
+                  const cameraName = slot?.camera_name || `Camera ${detection.camera_id}`;
+                  const roadEnd = slot?.region || 'Unknown road end';
+                  return (
+                    <tr key={detection.detection_id}>
+                      <td>{formatDetectionTime(detection.timestamp)}</td>
+                      <td>{cameraName} / {roadEnd}</td>
+                      <td>{detection.class_code} · {detection.class_name}</td>
+                      <td>{(detection.confidence * 100).toFixed(1)}%</td>
+                      <td>
+                        <span className={`badge badge--${detection.decision === 'Go' ? 'go' : 'wait'}`}>
+                          {detection.decision || 'Wait'}
+                        </span>
+                      </td>
+                    </tr>
+                  );
+                })}
+                {detections.length === 0 && (
+                  <tr><td colSpan="5">{emptyMessage}</td></tr>
+                )}
               </tbody>
             </table>
           </div>
@@ -854,10 +1173,64 @@
       const [cameraError, setCameraError] = useState('');
       const [inferenceStatus, setInferenceStatus] = useState(null);
       const [inferenceError, setInferenceError] = useState('');
+      const [signalControlState, setSignalControlState] = useState(null);
+      const [signalControlError, setSignalControlError] = useState('');
+      const signalControlRequestId = useRef(0);
+      const trafficControl = buildTrafficControlView(
+        inferenceStatus?.traffic_control,
+        signalControlState,
+        inferenceError,
+      );
+      const canControl = Boolean(
+        currentUser
+        && ['ADMINISTRATOR', 'ENFORCER'].includes(currentUser.role),
+      );
       const hasUnsavedChanges = useRef(false);
       const hasOnlineCamera = Boolean(cameraState?.slots.some(
         (slot) => slot.status === 'ONLINE' && slot.camera_id !== null,
       ));
+
+      useEffect(() => {
+        let isMounted = true;
+        let timer = null;
+
+        async function refreshSignalControlState() {
+          const requestId = signalControlRequestId.current + 1;
+          signalControlRequestId.current = requestId;
+          try {
+            const response = await window.smartLaneSession.authenticatedFetch(
+              '/api/v1/live-control/state',
+            );
+            const body = await response.json();
+            if (!response.ok) {
+              throw new Error(body.detail || `Could not load signal control state (HTTP ${response.status}).`);
+            }
+            if (!isMounted || requestId !== signalControlRequestId.current) return;
+            setSignalControlState(body);
+            setSignalControlError('');
+          } catch (error) {
+            if (isMounted && requestId === signalControlRequestId.current) {
+              setSignalControlError(error.message);
+            }
+          } finally {
+            if (isMounted) {
+              timer = window.setTimeout(refreshSignalControlState, 1000);
+            }
+          }
+        }
+
+        refreshSignalControlState();
+        return () => {
+          isMounted = false;
+          if (timer !== null) window.clearTimeout(timer);
+        };
+      }, []);
+
+      function updateSignalControlState(nextState) {
+        signalControlRequestId.current += 1;
+        setSignalControlState(nextState);
+        setSignalControlError('');
+      }
 
       useEffect(() => {
         let isMounted = true;
@@ -903,15 +1276,9 @@
       }, []);
 
       useEffect(() => {
-        if (!hasOnlineCamera) {
-          setInferenceStatus(null);
-          setInferenceError('');
-          return undefined;
-        }
-
         let isMounted = true;
         let timer = null;
-        let interval = 100;
+        let interval = hasOnlineCamera ? 100 : 1000;
 
         async function refreshInferenceStatus() {
           const requestStartedAt = performance.now();
@@ -1016,8 +1383,15 @@
           <main className="main">
             <Topbar />
             <div className="content">
-              <EmergencyBanner />
-              <SignalCards />
+              <EmergencyBanner controlState={signalControlState} />
+            <TrafficControlWarning
+              trafficControl={trafficControl}
+              inferenceError={inferenceError}
+            />
+            <SignalCards
+              trafficControl={trafficControl}
+              inferenceError={inferenceError}
+            />
               <CameraPanels
                 cameraState={cameraState}
                 loading={cameraLoading}
@@ -1032,8 +1406,19 @@
                 onApply={applyCameraSetup}
               />
               <div className="split split--right">
-                <ManualControl />
-                <LiveDetections />
+                <ManualControl
+                  controlState={signalControlState}
+                  trafficControl={trafficControl}
+                  inferenceError={inferenceError}
+                  stateError={signalControlError}
+                  canControl={canControl}
+                  onStateChange={updateSignalControlState}
+                />
+                <LiveDetections
+                  inferenceStatus={inferenceStatus}
+                  inferenceError={inferenceError}
+                  cameraState={cameraState}
+                />
               </div>
             </div>
           </main>

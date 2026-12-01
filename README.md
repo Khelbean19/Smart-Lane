@@ -29,6 +29,55 @@ This course prototype:
   measured by the current implementation.
 - Targets browser access on desktop and mobile clients.
 
+### Virtual signal decisions
+
+The Live Control page derives its virtual Go/Wait signals from the latest
+healthy camera snapshots and the saved `vehicle_classes` and `pairing_rules`.
+The initial grant is North Go / South Wait. An explicitly allowed pairing
+grants both ends; incompatible arrivals use vehicle-class priority, alternating
+North/South when priorities tie. Each granted end keeps its Go signal for a
+45-second clearance period after its detections disappear. During clearance,
+an explicitly allowed new pair can receive both Go; incompatible new arrivals
+put both ends at Wait until clearance expires, when the current snapshots are
+re-evaluated. Automatic signals pause with Wait at both ends only when a
+required camera is unassigned or has an explicit fault status; stale or
+not-yet-ready snapshots alone do not pause control. The page recommends Manual
+Override while paused.
+
+These decisions and detections are held in memory and are not written to the
+detection history tables. The signals are a simulation only and do not control
+physical traffic lights.
+
+### Manual virtual signal control
+
+The Manual and Automatic tabs on Live Control are local selectors. Commands
+take effect only when an operator clicks an action button. Administrators and
+Traffic Enforcers can grant North → South or South → North, stop both ends, or
+start Emergency clear. Emergency clear holds both ends at Wait in EMERGENCY
+mode. Manual actions remain available while automatic control is paused for an
+unassigned or faulty camera.
+
+Each command uses the selected 1–5 minute timeout (2 minutes by default).
+Another manual action resets the timer; Return to Automatic ends the override
+immediately. When the timer expires, automatic decisions resume from the
+current detections. Manual signal phases and override actions are recorded in
+`signal_logs` and `override_logs`; active overrides are not restored after a
+backend restart.
+
+The Automatic tab summarizes both road-end signal states and the current
+decision. The Manual tab contains the command controls. The control card outline
+reflects actual backend mode: green for Automatic, orange for a manual
+override, and red for Emergency. Return to Automatic switches to the Automatic
+tab and is disabled whenever the backend is already in Automatic; navigating
+between tabs does not change signal behavior.
+
+The authenticated control API is:
+
+- `GET /api/v1/live-control/state` — read the current control mode and timeout.
+- `POST /api/v1/live-control/actions` — apply `FORCE_A`, `FORCE_B`, `ALL_RED`,
+  or `EMERGENCY_CLEAR` with a `timeout_minutes` value from 1 through 5.
+- `POST /api/v1/live-control/automatic` — immediately end manual control.
+
 The repository documentation now supersedes older Flask, SQLite, and React build
 tool proposals in the course PDFs. The implemented stack uses FastAPI,
 PostgreSQL, psycopg2, and static browser-rendered React/Babel pages.
@@ -262,12 +311,17 @@ backend database assignment assigns a camera to a live slot. The worker keeps
 an independent capture thread for each assigned camera and schedules inference
 fairly through its shared detector.
 
-The detector loads `backend/models_weights/yolo26n.pt` by default. The weight
-can be changed or inference tuned with these worker environment variables:
+The detector requires `VISION_MODEL_PATH`; set it to the ONNX model file, such
+as `backend/models_weights/yolo26n.onnx`. The worker exits with an explicit
+error if this variable is missing or blank. ONNX models use Ultralytics'
+ONNX Runtime backend (CPU by default). Inference can be tuned with these worker
+environment variables:
 
-- `VISION_MODEL_PATH` (defaults to the bundled `backend/models_weights/yolo26n.pt`)
+- `VISION_MODEL_PATH` (required; path to the model file)
 - `VISION_MODEL_DEVICE` (defaults to `cpu`; accepts an accelerator/device ID)
-- `VISION_CONFIDENCE_THRESHOLD` (0 through 1, default `0.4`)
+- `VISION_CONFIDENCE_THRESHOLD` (0 through 1, default `0.1`; detections between
+  ByteTrack's `0.1` association and `0.25` new-track thresholds can recover an
+  existing track)
 - `VISION_IOU_THRESHOLD` (0 through 1, default `0.5`)
 - `VISION_MODEL_IMAGE_SIZE` (positive integer, default `640`)
 - `VISION_MODEL_CLASSES` (optional comma-separated, unique non-negative class IDs)
@@ -310,9 +364,15 @@ The worker exposes authenticated inference data through:
 Both endpoints require `VISION_WORKER_TOKEN`. The latest-result endpoint
 reports one result per frame sequence and is not a detection queue. Each
 vehicle detection includes a per-camera in-memory `track_id`, a `vehicle_class`
-group, and its native model `class_name`. Track IDs survive brief missed
-detections, expire after 1.5 seconds, and reset when a camera or worker
-restarts; detection events are not persisted.
+group, and its native model `class_name`. Each camera has an independent
+ByteTrack instance; its buffer retains tracks for about 1.5 seconds of
+configured inference updates (`ceil(1.5 * VISION_INFERENCE_FPS)`). The
+project-owned settings in `backend/app/vision/bytetrack.yaml` use `0.1` for
+low-confidence association and `0.25` for high-confidence matching and new
+tracks. Track IDs reset when a camera or worker restarts; detection events are
+not persisted.
+The adapter uses Ultralytics' internal `BYTETracker` API and is tested against
+the version pinned in `uv.lock`, so review it when upgrading Ultralytics.
 
 `bbox` uses detection-input pixel coordinates. `preview_bbox` uses normalized
 coordinates relative to the capped camera preview and accounts for letterbox
@@ -322,7 +382,16 @@ worker-wide and per-camera rates, while `inference_duration_ms` reports the
 latest model-call duration; `inferences_completed` counts completed model calls.
 The authenticated main-backend endpoint
 `GET /api/v1/vision/inference/status` proxies the all-camera snapshot for Live
-Control, which continues to poll at the configured target rate.
+Control, which continues to poll at the configured target rate. The response
+also includes `live_detections`, `decision_feed_available`, and
+`decision_feed_error`. Live detections are held only in backend memory, contain
+up to the ten most recent newly observed camera/track pairs, and are not written
+to `detection_events`. Each row includes its timestamp, camera ID, class code
+and detector class name, and confidence; the UI adds a temporary
+Work-in-Progress decision placeholder. Vehicle classes and pairing rules are
+loaded from the database once when the backend starts. If that load fails,
+inference status continues to be served but the decision feed is explicitly
+marked unavailable until the backend restarts.
 
 ### Multi-camera performance notes
 
