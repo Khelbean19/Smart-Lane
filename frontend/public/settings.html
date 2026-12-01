@@ -28,13 +28,12 @@
     /* 
     BACKEND: Lahat ng data sa page nato galing sa constants sa baba (SETTINGS, PAIRING, ZONE, CAMERA_OPTIONS, ALERT_CHANNELS).
     REPLACE NYO YUNG CONSTANTS. DUN NYO ILAGAY YUNG API DATA.*/ 
-    // BACKEND: SETTINGS - Eto yung current values ng lahat ng inputs sa page nato. Yung field names ay same sa keys sa baba. Yung confidence ay number from 50 to 100, yung alertEmergency and alertFault ay true or false, yung iba ay strings. Pag '' yung recipient or retention, walang saved value (placeholder lang lalabas).
+    // BACKEND: SETTINGS - Eto yung current values ng lahat ng inputs sa page nato. Yung field names ay same sa keys sa baba. Yung alertEmergency and alertFault ay true or false, yung iba ay strings. Pag '' yung recipient or retention, walang saved value (placeholder lang lalabas).
     const SETTINGS = {
       camera: 'Camera B · South',
       redClearance: '5',
       minGreen: '10',
       maxGreen: '30',
-      confidence: 90,
       emergencyHold: '30',
       alertChannel: 'Telegram bot',
       recipient: '',
@@ -386,7 +385,7 @@
 
 
 
-    function SettingsToolbar({ onReset }) {
+    function SettingsToolbar({ onReset, onSave, saving, message }) {
       return (
         <div className="toolbar toolbar--end">
           {/* 
@@ -397,9 +396,12 @@
             <ResetIcon />
             Reset to defaults
           </button>
-          <button type="button" className="action-button action-button--green">
+          {message && (
+            <p className={`form-message form-message--${message.type}`} role="status">{message.text}</p>
+          )}
+          <button type="button" className="action-button action-button--green" onClick={onSave} disabled={saving}>
             <SaveIcon />
-            Save changes
+            {saving ? 'Saving…' : 'Save changes'}
           </button>
         </div>
       );
@@ -450,29 +452,6 @@
                   onChange={onChange}
                 />
               </div>
-            </div>
-
-            {/* BACKEND: Yung slider ang nag cocontrol ng confidence (50 to 100). Yung text sa taas nya ay display lang (readOnly). */}
-            <div className="field">
-              <label className="field__label" htmlFor="confidenceText">Classification confidence threshold</label>
-              <input
-                className="field__input"
-                id="confidenceText"
-                type="text"
-                value={`${values.confidence}%`}
-                readOnly
-              />
-              <input
-                type="range"
-                className="range"
-                name="confidence"
-                min="50"
-                max="100"
-                step="1"
-                value={values.confidence}
-                onChange={onChange}
-                aria-label="Classification confidence threshold"
-              />
             </div>
 
             <div className="field">
@@ -1300,12 +1279,67 @@
       const [values, setValues] = useState(SETTINGS);
       const [pairing, setPairing] = useState(PAIRING);
       const [currentUser, setCurrentUser] = useState(null);
+      const [saving, setSaving] = useState(false);
+      const [message, setMessage] = useState(null);
 
       useEffect(() => {
         window.smartLaneSession.getCurrentUser()
           .then(setCurrentUser)
           .catch((error) => console.error(error));
       }, []);
+
+      useEffect(() => {
+        window.smartLaneSession.authenticatedFetch('/api/v1/settings')
+          .then(async (response) => {
+            const result = await response.json();
+            if (!response.ok) {
+              throw new Error(result.detail || `Could not load settings (HTTP ${response.status}).`);
+            }
+            setValues((prev) => ({
+              ...prev,
+              redClearance: String(result.red_clearance_s),
+              minGreen: String(result.min_green_s),
+              maxGreen: String(result.max_green_s),
+              emergencyHold: String(result.emergency_hold_s),
+            }));
+            setPairing(result.pairing.map((rule) => ({
+              id: rule.rule_id,
+              pair: rule.pair,
+              allowed: rule.allowed,
+            })));
+          })
+          .catch((error) => setMessage({ type: 'error', text: error.message }));
+      }, []);
+
+      const handleSave = async () => {
+        setMessage(null);
+        setSaving(true);
+        try {
+          const response = await window.smartLaneSession.authenticatedFetch('/api/v1/settings', {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              red_clearance_s: Number(values.redClearance),
+              min_green_s: Number(values.minGreen),
+              max_green_s: Number(values.maxGreen),
+              emergency_hold_s: Number(values.emergencyHold),
+              pairing: pairing.map((rule) => ({ rule_id: rule.id, allowed: rule.allowed })),
+            }),
+          });
+          const result = await response.json();
+          if (!response.ok) {
+            const detail = Array.isArray(result.detail)
+              ? 'Timing values must be whole numbers of seconds (0 or more).'
+              : result.detail;
+            throw new Error(detail || `Could not save settings (HTTP ${response.status}).`);
+          }
+          setMessage({ type: 'success', text: 'Settings saved.' });
+        } catch (error) {
+          setMessage({ type: 'error', text: error.message });
+        } finally {
+          setSaving(false);
+        }
+      };
 
       const handleChange = (event) => {
         const { name, type, value, checked } = event.target;
@@ -1322,9 +1356,15 @@
       };
 
       const handleReset = () => {
-        // BACKEND: Ngayon ibabalik lang nito sa SETTINGS and PAIRING sa taas. Palitan nyo ng real default values galing sa system.
-        setValues(SETTINGS);
-        setPairing(PAIRING);
+        // Defaults from schema.sql. Click Save changes to apply them.
+        setValues((prev) => ({
+          ...prev,
+          redClearance: '5',
+          minGreen: '10',
+          maxGreen: '30',
+          emergencyHold: '30',
+        }));
+        setPairing((prev) => prev.map((rule) => ({ ...rule, allowed: rule.pair === '2W + 2W' })));
       };
 
       const handleSelectCamera = (camera) => {
@@ -1337,7 +1377,7 @@
           <main className="main">
             <Topbar />
             <div className="content">
-              <SettingsToolbar onReset={handleReset} />
+              <SettingsToolbar onReset={handleReset} onSave={handleSave} saving={saving} message={message} />
               <div className="split split--left">
                 <CameraPreprocessingPanel
                   isAdmin={currentUser && currentUser.role === 'ADMINISTRATOR'}

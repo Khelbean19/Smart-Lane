@@ -137,6 +137,8 @@ class SignalController:
                         raise SignalControllerError(
                             "The override log insert did not return an override ID."
                         )
+                    if mode == "EMERGENCY":
+                        self._record_emergency_event(cursor, signal_id)
                     connection.commit()
             except Exception as error:
                 connection.rollback()
@@ -253,6 +255,16 @@ class SignalController:
         try:
             with self._database_lock:
                 cursor.execute(
+                    "UPDATE emergency_events SET hold_seconds = GREATEST(0, "
+                    "ROUND(EXTRACT(EPOCH FROM (%s - signal_logs.started_at))))::int "
+                    "FROM signal_logs "
+                    "WHERE emergency_events.signal_id = signal_logs.log_id "
+                    "AND signal_logs.ended_at IS NULL "
+                    "AND signal_logs.mode = 'EMERGENCY' "
+                    "AND emergency_events.hold_seconds IS NULL",
+                    (recovered_at,),
+                )
+                cursor.execute(
                     "UPDATE override_logs SET auto_reverted = TRUE "
                     "WHERE signal_id IN ("
                     "SELECT log_id FROM signal_logs "
@@ -287,6 +299,7 @@ class SignalController:
         ended_at = self._database_timestamp(now)
         try:
             with self._database_lock:
+                self._close_emergency_hold(cursor, active["signal_id"], ended_at)
                 cursor.execute(
                     "UPDATE signal_logs SET ended_at = %s "
                     "WHERE log_id = %s AND ended_at IS NULL",
@@ -322,10 +335,50 @@ class SignalController:
     def _close_signal_log(self, cursor: Any, ended_at: datetime) -> None:
         if self._active_override is None:
             return
+        self._close_emergency_hold(
+            cursor,
+            self._active_override["signal_id"],
+            ended_at,
+        )
         cursor.execute(
             "UPDATE signal_logs SET ended_at = %s "
             "WHERE log_id = %s AND ended_at IS NULL",
             (ended_at, self._active_override["signal_id"]),
+        )
+
+    @staticmethod
+    def _record_emergency_event(
+        cursor: Any,
+        signal_id: int,
+        *,
+        event_id: int | None = None,
+        alert_id: int | None = None,
+    ) -> None:
+        """Save an emergency_events row for the EMERGENCY signal log ``signal_id``.
+
+        Manual triggers have no detection, so ``event_id`` stays NULL.
+        NOTE: automatic emergency mode is not implemented yet.  When it is,
+        call this from the same transaction that inserts the EMERGENCY
+        signal_logs row, passing the triggering detection's ``event_id`` (and
+        the ``alert_id`` of the sent alert, if any).
+        """
+        cursor.execute(
+            "INSERT INTO emergency_events (event_id, alert_id, signal_id) "
+            "VALUES (%s, %s, %s)",
+            (event_id, alert_id, signal_id),
+        )
+
+    @staticmethod
+    def _close_emergency_hold(cursor: Any, signal_id: int, ended_at: datetime) -> None:
+        """Record how long the emergency lasted once its signal log ends."""
+        cursor.execute(
+            "UPDATE emergency_events SET hold_seconds = GREATEST(0, "
+            "ROUND(EXTRACT(EPOCH FROM (%s - signal_logs.started_at))))::int "
+            "FROM signal_logs "
+            "WHERE emergency_events.signal_id = signal_logs.log_id "
+            "AND emergency_events.signal_id = %s "
+            "AND emergency_events.hold_seconds IS NULL",
+            (ended_at, signal_id),
         )
 
     def _require_database(self) -> tuple[Any, Any]:

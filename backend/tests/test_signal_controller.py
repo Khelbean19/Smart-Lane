@@ -180,6 +180,34 @@ def test_timeout_expiry_returns_to_automatic_and_marks_override_reverted():
     )
 
 
+def test_emergency_clear_saves_emergency_event_and_records_hold_on_expiry():
+    controller, _, cursor = make_controller()
+    controller.apply_action("EMERGENCY_CLEAR", 1, "operator-id", now=1_000)
+
+    inserts = [
+        parameters
+        for query, parameters in cursor.queries
+        if "INSERT INTO emergency_events" in query
+    ]
+    assert inserts == [(None, None, 1)]
+
+    controller.get_state(now=1_060)
+
+    assert any(
+        "UPDATE emergency_events SET hold_seconds" in query
+        for query, _ in cursor.queries
+    )
+
+
+def test_manual_override_without_emergency_does_not_save_emergency_event():
+    controller, _, cursor = make_controller()
+    controller.apply_action("FORCE_A", 1, "operator-id", now=1_000)
+
+    assert not any(
+        "INSERT INTO emergency_events" in query for query, _ in cursor.queries
+    )
+
+
 def test_explicit_automatic_return_is_audited_without_auto_revert_flag():
     controller, _, cursor = make_controller()
     controller.apply_action("FORCE_A", 2, "operator-id", now=1_000)
