@@ -108,7 +108,13 @@ def test_reconcile_restarts_inference_when_detection_resolution_changes():
             def __init__(self):
                 self.restart_camera_ids = []
 
-            def sync(self, camera_ids, cameras, restart_camera_ids=None):
+            def sync(
+                self,
+                camera_ids,
+                cameras,
+                restart_camera_ids=None,
+                camera_regions=None,
+            ):
                 self.restart_camera_ids.append(set(restart_camera_ids or ()))
 
         manager = CameraManager(capture_factory=lambda source: FakeCapture(source))
@@ -224,7 +230,38 @@ def test_worker_reconciles_registered_cameras_and_streams_only_active(monkeypatc
         detected = inference_status.json()["camera_results"]["10"]["detections"][0]
         assert detected["vehicle_class"] == "4W"
         assert detected["track_id"] == 1
+        assert detected["yolo_class_id"] == 2
+        assert detected["yolo_class_name"] == "car"
         assert detected["preview_bbox"] is not None
+        pending_events = None
+        for _ in range(50):
+            pending_events = client.get(
+                "/api/v1/detection-events/pending",
+                headers=worker_headers(),
+            )
+            if pending_events.json()["events"]:
+                break
+            time.sleep(0.01)
+        assert pending_events is not None
+        queued_event = pending_events.json()["events"][0]
+        assert queued_event["camera_id"] == 10
+        assert queued_event["track_id"] == 1
+        assert queued_event["class_code"] == "4W"
+        assert queued_event["yolo_class_id"] == 2
+        assert client.post(
+            "/api/v1/detection-events/ack",
+            headers=worker_headers(),
+            json={
+                "events": [{
+                    "source_event_id": queued_event["source_event_id"],
+                    "revision": queued_event["revision"],
+                }]
+            },
+        ).json() == {"acknowledged": 1}
+        assert client.get(
+            "/api/v1/detection-events/pending",
+            headers=worker_headers(),
+        ).json()["events"] == []
 
         configured = client.patch(
             "/api/v1/cameras/10/config",

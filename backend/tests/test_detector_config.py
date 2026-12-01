@@ -1,3 +1,5 @@
+from pathlib import Path
+
 import pytest
 
 from app.vision.detector import get_detector_config
@@ -5,6 +7,7 @@ from app.vision.detector import get_detector_config
 
 CONFIG_ENV_VARS = (
     "VISION_MODEL_PATH",
+    "VISION_REID_MODEL_PATH",
     "VISION_MODEL_DEVICE",
     "VISION_CONFIDENCE_THRESHOLD",
     "VISION_IOU_THRESHOLD",
@@ -41,8 +44,14 @@ def test_detector_config_parses_supplied_onnx_path_and_documented_values(
     clear_detector_config(monkeypatch)
     monkeypatch.setenv("VISION_MODEL_PATH", "./backend/models_weights/yolo26n.onnx")
 
-    assert get_detector_config() == {
+    config = get_detector_config()
+    assert config == {
         "model_path": "./backend/models_weights/yolo26n.onnx",
+        "reid_model_path": str(
+            Path(__file__).resolve().parents[1]
+            / "models_weights"
+            / "yolo26n.pt"
+        ),
         "confidence": 0.1,
         "iou": 0.5,
         "image_size": 640,
@@ -55,6 +64,7 @@ def test_detector_config_parses_supplied_onnx_path_and_documented_values(
 def test_detector_config_parses_environment_overrides(monkeypatch):
     clear_detector_config(monkeypatch)
     monkeypatch.setenv("VISION_MODEL_PATH", "custom.onnx")
+    monkeypatch.setenv("VISION_REID_MODEL_PATH", "custom-reid.onnx")
     monkeypatch.setenv("VISION_MODEL_DEVICE", " cuda:0 ")
     monkeypatch.setenv("VISION_CONFIDENCE_THRESHOLD", "0.65")
     monkeypatch.setenv("VISION_IOU_THRESHOLD", "0.72")
@@ -66,6 +76,7 @@ def test_detector_config_parses_environment_overrides(monkeypatch):
 
     assert config == {
         "model_path": "custom.onnx",
+        "reid_model_path": "custom-reid.onnx",
         "confidence": 0.65,
         "iou": 0.72,
         "image_size": 960,
@@ -84,6 +95,7 @@ def test_detector_config_parses_environment_overrides(monkeypatch):
         ("VISION_MODEL_CLASSES", "0,,1"),
         ("VISION_MODEL_CLASSES", "-1"),
         ("VISION_MODEL_CLASSES", "1,1"),
+        ("VISION_REID_MODEL_PATH", ""),
         ("VISION_INFERENCE_FPS", "0"),
         ("VISION_INFERENCE_FPS", "120.1"),
     ],

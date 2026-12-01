@@ -14,6 +14,7 @@ from ultralytics.cfg import get_cfg
 from ultralytics.engine.results import Boxes
 from ultralytics.trackers.byte_tracker import BYTETracker, TrackState
 
+from .reid import TrackEventManager
 
 logger = logging.getLogger(__name__)
 BYTETRACK_CONFIG_PATH = Path(__file__).with_name("bytetrack.yaml")
@@ -61,7 +62,21 @@ def vehicle_class_group(class_name: str) -> str | None:
 class _TrackLabelState:
     class_name: str
     confidence_by_class: dict[str, float]
+    yolo_class_scores: dict[int, float]
+    yolo_name_scores: dict[int, dict[str, float]]
+    yolo_confidence_by_class: dict[int, float]
     last_observed_at: float
+
+
+def camera_road_end(region: str | None) -> str | None:
+    if region is None:
+        return None
+    normalized = region.casefold()
+    if "north" in normalized:
+        return "north"
+    if "south" in normalized:
+        return "south"
+    return None
 
 
 class VehicleTracker:
@@ -110,7 +125,9 @@ class VehicleTracker:
             ],
             dtype=np.float32,
         ).reshape((-1, 6))
-        tracker_results = self._tracker.update(Boxes(box_data, orig_shape=(1, 1)))
+        tracker_results = self._tracker.update(
+            Boxes(box_data, orig_shape=(1, 1)).numpy(),
+        )
 
         # BYTETracker omits newly created, unconfirmed tracks from its output.
         native_ids_by_index = {
@@ -155,9 +172,14 @@ class VehicleTracker:
             raw_class_name = detection["class_name"]
             class_name = self._smooth_class_name(
                 track_id,
+                int(detection["class_id"]),
                 raw_class_name,
                 detection["confidence"],
                 observed_at,
+            )
+            label_state = self._track_labels[track_id]
+            yolo_class_id, yolo_class_name, yolo_class_confidence = (
+                self._yolo_class_consensus(label_state)
             )
             smoothed_vehicle_class = vehicle_class_group(class_name)
             if smoothed_vehicle_class is None:
@@ -168,9 +190,14 @@ class VehicleTracker:
                 **detection,
                 "class_name": class_name,
                 "raw_class_name": raw_class_name,
+                "yolo_class_id": yolo_class_id,
+                "yolo_class_name": yolo_class_name,
+                "yolo_class_confidence": yolo_class_confidence,
                 "vehicle_class": smoothed_vehicle_class,
                 "track_id": track_id,
+                "_reid_embedding": detection.get("_reid_embedding"),
             }
+            tracked_by_index[detection_index].pop("reid_embedding", None)
 
         return [tracked_by_index[index] for index in sorted(tracked_by_index)]
 
@@ -190,6 +217,7 @@ class VehicleTracker:
     def _smooth_class_name(
         self,
         track_id: int,
+        raw_class_id: int,
         raw_class_name: str,
         confidence: float,
         observed_at: float,
@@ -199,9 +227,24 @@ class VehicleTracker:
             self._track_labels[track_id] = _TrackLabelState(
                 class_name=raw_class_name,
                 confidence_by_class={raw_class_name: 1.0},
+                yolo_class_scores={raw_class_id: confidence},
+                yolo_name_scores={raw_class_id: {raw_class_name: confidence}},
+                yolo_confidence_by_class={raw_class_id: confidence},
                 last_observed_at=observed_at,
             )
             return raw_class_name
+
+        state.yolo_class_scores[raw_class_id] = (
+            state.yolo_class_scores.get(raw_class_id, 0.0) + confidence
+        )
+        class_name_scores = state.yolo_name_scores.setdefault(raw_class_id, {})
+        class_name_scores[raw_class_name] = (
+            class_name_scores.get(raw_class_name, 0.0) + confidence
+        )
+        state.yolo_confidence_by_class[raw_class_id] = max(
+            state.yolo_confidence_by_class.get(raw_class_id, 0.0),
+            confidence,
+        )
 
         elapsed = max(0.0, observed_at - state.last_observed_at)
         weight = -expm1(-elapsed / TRACK_CLASS_SMOOTHING_SECONDS) * confidence
@@ -231,6 +274,24 @@ class VehicleTracker:
             state.class_name = candidate
         return state.class_name
 
+    @staticmethod
+    def _yolo_class_consensus(
+        state: _TrackLabelState,
+    ) -> tuple[int, str, float]:
+        class_id = min(
+            state.yolo_class_scores,
+            key=lambda value: (-state.yolo_class_scores[value], value),
+        )
+        class_name = min(
+            state.yolo_name_scores[class_id],
+            key=lambda value: (-state.yolo_name_scores[class_id][value], value),
+        )
+        return (
+            class_id,
+            class_name,
+            state.yolo_confidence_by_class[class_id],
+        )
+
     def _allocate_track_id(self) -> int:
         track_id = self._next_track_id
         self._next_track_id += 1
@@ -258,6 +319,7 @@ class FrameDetector(Protocol):
 class _CameraInferenceState:
     camera: FrameCamera
     tracker: VehicleTracker
+    road_end: str | None
     sequence: int
     next_allowed: float
     completed_at: deque[float]
@@ -278,6 +340,9 @@ class CameraInferenceRunner:
         self.detector = detector
         self.inference_fps = inference_fps
         self._cameras: dict[int, _CameraInferenceState] = {}
+        self._track_events = TrackEventManager(
+            track_retention_seconds=TRACK_RETENTION_SECONDS,
+        )
         self._completed_at: deque[float] = deque(maxlen=self._RATE_WINDOW)
         self._inferences_completed = 0
         self._last_served_camera_id: int | None = None
@@ -285,13 +350,30 @@ class CameraInferenceRunner:
         self._stop_event: threading.Event | None = None
         self._thread: threading.Thread | None = None
 
-    def attach_camera(self, camera_id: int, camera: FrameCamera) -> None:
+    def attach_camera(
+        self,
+        camera_id: int,
+        camera: FrameCamera,
+        *,
+        region: str | None = None,
+    ) -> None:
+        road_end = camera_road_end(region)
         with self._condition:
             existing = self._cameras.get(camera_id)
-            if existing is not None and existing.camera is camera:
+            if (
+                existing is not None
+                and existing.camera is camera
+                and existing.road_end == road_end
+            ):
                 return
+            if existing is not None:
+                self._track_events.close_camera(camera_id, now=time.time())
 
-            self._cameras[camera_id] = self._new_camera_state(camera_id, camera)
+            self._cameras[camera_id] = self._new_camera_state(
+                camera_id,
+                camera,
+                road_end,
+            )
             self._ensure_scheduler_locked()
             self._condition.notify_all()
 
@@ -300,24 +382,41 @@ class CameraInferenceRunner:
         camera_ids: set[int],
         cameras: dict[int, FrameCamera],
         restart_camera_ids: set[int] | None = None,
+        camera_regions: dict[int, str | None] | None = None,
     ) -> None:
         restart_ids = (restart_camera_ids or set()) & camera_ids
+        regions = camera_regions or {}
         with self._condition:
             removed = (set(self._cameras) - camera_ids) | restart_ids
             for camera_id in removed:
+                self._track_events.close_camera(camera_id, now=time.time())
                 self._cameras.pop(camera_id, None)
             self._condition.notify_all()
 
         for camera_id in sorted(camera_ids):
             camera = cameras.get(camera_id)
             if camera is not None:
-                self.attach_camera(camera_id, camera)
+                self.attach_camera(
+                    camera_id,
+                    camera,
+                    region=regions.get(camera_id),
+                )
 
     def restart_camera(self, camera_id: int, camera: FrameCamera) -> None:
-        self.sync({camera_id}, {camera_id: camera}, restart_camera_ids={camera_id})
+        with self._condition:
+            region = self._cameras.get(camera_id)
+            camera_region = region.road_end if region is not None else None
+        self._track_events.close_camera(camera_id, now=time.time())
+        self.sync(
+            {camera_id},
+            {camera_id: camera},
+            restart_camera_ids={camera_id},
+            camera_regions={camera_id: camera_region},
+        )
 
     def stop(self, camera_id: int) -> None:
         with self._condition:
+            self._track_events.close_camera(camera_id, now=time.time())
             self._cameras.pop(camera_id, None)
             self._condition.notify_all()
 
@@ -325,6 +424,8 @@ class CameraInferenceRunner:
         with self._condition:
             thread = self._thread
             stop_event = self._stop_event
+            for camera_id in self._cameras:
+                self._track_events.close_camera(camera_id, now=time.time())
             self._cameras.clear()
             if stop_event is not None:
                 stop_event.set()
@@ -373,14 +474,25 @@ class CameraInferenceRunner:
                 ],
             }
 
+    def pending_events(self, limit: int = 100) -> list[dict[str, Any]]:
+        return self._track_events.pending_events(limit)
+
+    def acknowledge_events(
+        self,
+        acknowledgements: list[dict[str, Any]],
+    ) -> None:
+        self._track_events.acknowledge_events(acknowledgements)
+
     def _new_camera_state(
         self,
         camera_id: int,
         camera: FrameCamera,
+        road_end: str | None = None,
     ) -> _CameraInferenceState:
         return _CameraInferenceState(
             camera=camera,
             tracker=VehicleTracker(inference_fps=self.inference_fps),
+            road_end=road_end,
             sequence=0,
             next_allowed=0.0,
             completed_at=deque(maxlen=self._RATE_WINDOW),
@@ -489,8 +601,48 @@ class CameraInferenceRunner:
                 continue
 
             completed = time.monotonic()
+            detected_at = time.time()
             if stop_event.is_set():
                 return
+            try:
+                tracked_detections = state.tracker.update(
+                    detections,
+                    timestamp=completed,
+                )
+                embed_detections = getattr(
+                    self.detector,
+                    "embed_detections",
+                    None,
+                )
+                if callable(embed_detections):
+                    indexes = [
+                        index
+                        for index, detection in enumerate(tracked_detections)
+                        if self._track_events.needs_embedding(
+                            camera_id,
+                            detection["track_id"],
+                        )
+                    ]
+                    if indexes:
+                        embeddings = embed_detections(
+                            frame,
+                            [tracked_detections[index] for index in indexes],
+                        )
+                        if len(embeddings) != len(indexes):
+                            raise RuntimeError(
+                                "The Re-ID encoder returned an unexpected "
+                                "embedding count."
+                            )
+                        for index, embedding in zip(indexes, embeddings):
+                            tracked_detections[index]["_reid_embedding"] = (
+                                embedding
+                            )
+            except Exception as error:
+                if stop_event.is_set():
+                    return
+                self._record_error(camera_id, state, error, frame_sequence)
+                continue
+
             with self._condition:
                 if self._cameras.get(camera_id) is not state:
                     continue
@@ -499,12 +651,28 @@ class CameraInferenceRunner:
                 state.inferences_completed += 1
                 self._inferences_completed += 1
                 state.inference_duration_ms = (completed - started) * 1000
+                public_detections = []
+                for detection in tracked_detections:
+                    passage_id = self._track_events.observe(
+                        camera_id,
+                        state.road_end,
+                        detection,
+                        timestamp=detected_at,
+                    )
+                    public_detection = {
+                        key: value
+                        for key, value in detection.items()
+                        if not key.startswith("_")
+                    }
+                    public_detection["passage_id"] = passage_id
+                    public_detections.append(public_detection)
+                self._track_events.advance(now=detected_at)
                 state.result = {
                     "camera_id": camera_id,
                     "frame_sequence": frame_sequence,
-                    "timestamp": time.time(),
+                    "timestamp": detected_at,
                     "status": "ok",
-                    "detections": state.tracker.update(detections),
+                    "detections": public_detections,
                     "error": None,
                     "inference_fps": self.inference_fps,
                     "actual_inference_fps": self._rate(state.completed_at),

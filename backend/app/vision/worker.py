@@ -18,7 +18,15 @@ from typing import Annotated, Any
 from dotenv import load_dotenv
 from loguru import logger
 import uvicorn
-from fastapi import APIRouter, Depends, FastAPI, Header, HTTPException, Request
+from fastapi import (
+    APIRouter,
+    Depends,
+    FastAPI,
+    Header,
+    HTTPException,
+    Query,
+    Request,
+)
 from fastapi.responses import StreamingResponse
 from psycopg2.extras import RealDictCursor
 
@@ -28,7 +36,10 @@ from ..schemas.vision import (
     CameraReconcileRequest,
     CameraStatusResponse,
     CameraInferenceResult,
+    DetectionEventAcknowledgementRequest,
+    DetectionEventAcknowledgementResponse,
     InferenceStatusResponse,
+    PendingDetectionEventsResponse,
 )
 from .detector import YOLODetector, get_detector_config
 from .inference import CameraInferenceRunner
@@ -135,6 +146,7 @@ class VisionWorker:
             image_size=self.config["image_size"],
             device=self.config["device"],
             classes=self.config["classes"],
+            reid_model_path=self.config["reid_model_path"],
         )
         self.inference_runner = inference_runner or CameraInferenceRunner(
             self.detector,
@@ -214,6 +226,10 @@ class VisionWorker:
             active_ids,
             active_cameras,
             restart_camera_ids=changed_camera_ids,
+            camera_regions={
+                int(camera["camera_id"]): camera.get("region")
+                for camera in cameras
+            },
         )
         return statuses
 
@@ -319,6 +335,40 @@ def create_worker_router() -> APIRouter:
         worker: Annotated[VisionWorker, Depends(get_vision_worker)],
     ) -> dict[str, Any]:
         return worker.inference_status()
+
+    @router.get(
+        "/api/v1/detection-events/pending",
+        response_model=PendingDetectionEventsResponse,
+        dependencies=[Depends(require_worker_token)],
+        tags=["Detection Events"],
+        summary="Get pending detection event snapshots",
+    )
+    async def pending_detection_events(
+        worker: Annotated[VisionWorker, Depends(get_vision_worker)],
+        limit: Annotated[int, Query(ge=1, le=500)] = 100,
+    ) -> dict[str, Any]:
+        return {
+            "events": worker.inference_runner.pending_events(limit),
+        }
+
+    @router.post(
+        "/api/v1/detection-events/ack",
+        response_model=DetectionEventAcknowledgementResponse,
+        dependencies=[Depends(require_worker_token)],
+        tags=["Detection Events"],
+        summary="Acknowledge persisted detection event snapshots",
+    )
+    async def acknowledge_detection_events(
+        worker: Annotated[VisionWorker, Depends(get_vision_worker)],
+        acknowledgement: DetectionEventAcknowledgementRequest,
+    ) -> dict[str, int]:
+        worker.inference_runner.acknowledge_events(
+            [
+                event.model_dump()
+                for event in acknowledgement.events
+            ]
+        )
+        return {"acknowledged": len(acknowledgement.events)}
 
     @router.get(
         "/api/v1/cameras/{camera_id}/detections/latest",

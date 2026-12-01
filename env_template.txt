@@ -24,6 +24,7 @@ VISION_MAX_FRAME_HEIGHT=640
 
 # REQUIRED
 VISION_MODEL_PATH=./backend/models_weights/yolo26n.onnx
+VISION_REID_MODEL_PATH=./backend/models_weights/yolo26n.pt
 
 # Model settings (comment to omit and run Vision Worker with default model parameters)
 # VISION_MODEL_DEVICE=

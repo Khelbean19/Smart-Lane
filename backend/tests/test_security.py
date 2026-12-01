@@ -56,3 +56,13 @@ def test_password_verification_supports_argon2_and_legacy_sha256():
     assert verify_password(legacy_hash, password)
     assert not verify_password(argon2_hash, "incorrect-password")
     assert not verify_password(legacy_hash, "incorrect-password")
+
+
+def test_password_verification_rejects_malformed_argon2_hash():
+    malformed_hashes = [
+        "$argon2id$v=19$m=65536,t=3,p=4$broken$bad",
+        "$argon2id$malformed",
+    ]
+
+    for password_hash in malformed_hashes:
+        assert not verify_password(password_hash, "test-password")

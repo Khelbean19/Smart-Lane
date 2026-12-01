@@ -21,12 +21,13 @@
   <script crossorigin src="https://unpkg.com/react-dom@18.3.1/umd/react-dom.production.min.js"></script>
   <script src="https://unpkg.com/@babel/standalone@7.25.6/babel.min.js"></script>
   <script src="/session.js"></script>
+  <script src="/detection-events.js"></script>
   <script src="/clock.js"></script>
 
   <script type="text/babel">
 
     /* 
-    BACKEND: Lahat ng number na ginagamit sa page nato galing sa constants sa baba (STATS, HOURLY, AXIS, PEAK, EVENTS).
+    BACKEND: Dashboard chart constants are sample data; recent vehicle detections load from the authenticated API.
     REPLACE NYO YUNG CONSTANTS. GAWIN NYO DUN NYO ILAGAY YUNG API DATA.*/ 
     // BACKEND: STATS - Gain nyo string lagi yung  label, value and note as strings. Yung "tone" pumipili sa card color (orange, blue, green, yellow, red) Gawin nyong as is lang to.
     const STATS = [
@@ -55,17 +56,6 @@
 
     // BACKEND: PEAK - the hour with the highest total (twoW + fourW). Yung vehicles ay number, hour namna naka ganitong format 'HH:00', yung share is yung 2W percentage ng hour nayon as a string like '60%'.
     const PEAK = { vehicles: 230, hour: '14:00', share: '60%' };
-
-    // BACKEND: EVENTS - latest events, newest first (alam nyo nayan). Gawin nyong unique yung id (eto gagamitin as row key). YUNG decision kailangan exactly 'Go' or 'Wait' kase it picks the badge color. Yung time is HH:MM:SS in PHT.
-    /*
-      GOODLUCK SAINYO GUYSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSS
-    */
-    const EVENTS = [
-      { id: 1, time: '15:24:08', end: 'A / North', vehicle: '4W · car', decision: 'Go', mode: 'Automatic' },
-      { id: 2, time: '15:24:06', end: 'B / South', vehicle: '2W · bicycle', decision: 'Wait', mode: 'Automatic' },
-      { id: 3, time: '15:24:04', end: 'A / North', vehicle: '2W · motorcycle', decision: 'Go', mode: 'Automatic' },
-      { id: 4, time: '14:42:18', end: 'A / North', vehicle: '4W · car', decision: 'Go', mode: 'Automatic' },
-    ];
 
     const { useEffect, useState } = React;
 
@@ -405,13 +395,17 @@
 
 
     function RecentEvents() {
+      const { detections, loading, error } = (
+        window.smartLaneDetectionEvents.useRecentDetections()
+      );
+
       return (
         <section className="panel">
           <div className="panel__header panel__header--center">
-            <h2 className="panel__title">Recent events</h2>
+            <h2 className="panel__title">Recent unique detections</h2>
 
             <a className="text-link text-link--small" href="/reports">
-              View all events
+              View recent detections
               <ArrowIcon />
             </a>
           </div>
@@ -421,27 +415,43 @@
               <thead>
                 <tr>
                   <th>Time (PHT)</th>
-                  <th>End</th>
+                  <th>Camera / end(s)</th>
                   <th>Vehicle</th>
-                  <th>Decision</th>
-                  <th>Mode</th>
+                  <th>Confidence</th>
+                  <th>Re-ID</th>
                 </tr>
               </thead>
               <tbody>
-                {EVENTS.map((event) => (
-                  <tr key={event.id}>
-                    <td>{event.time}</td>
-                    <td>{event.end}</td>
-                    <td>{event.vehicle}</td>
+                {detections.map((detection) => (
+                  <tr key={detection.identity_id}>
+                    <td>{window.smartLaneDetectionEvents.formatTime(detection.detected_at)}</td>
+                    <td>{detection.locations.join(' · ')}</td>
                     <td>
-                      <span className={`badge badge--${event.decision.toLowerCase()}`}>
-                        <span className="badge__dot" />
-                        {event.decision}
+                      {detection.class_code} · {detection.class_label}
+                      {detection.yolo_class_name
+                        ? ` · ${detection.yolo_class_name}`
+                        : ''}
+                    </td>
+                    <td>{(detection.confidence * 100).toFixed(1)}%</td>
+                    <td>
+                      <span className={`badge ${detection.reid_matched ? 'badge--go' : 'badge--soft'}`}>
+                        {detection.reid_matched ? 'Linked' : 'Not linked'}
                       </span>
                     </td>
-                    <td>{event.mode}</td>
                   </tr>
                 ))}
+                {loading && detections.length === 0 && (
+                  <tr><td colSpan="5">Loading recent detections…</td></tr>
+                )}
+                {!loading && error && detections.length === 0 && (
+                  <tr><td colSpan="5" role="alert">{error}</td></tr>
+                )}
+                {!loading && !error && detections.length === 0 && (
+                  <tr><td colSpan="5">No vehicle detections recorded yet.</td></tr>
+                )}
+                {error && detections.length > 0 && (
+                  <tr><td colSpan="5" role="status">Refresh failed: {error}</td></tr>
+                )}
               </tbody>
             </table>
           </div>

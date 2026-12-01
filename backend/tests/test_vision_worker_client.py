@@ -48,18 +48,22 @@ def test_worker_client_gets_inference_status_and_latest_results():
                     "camera_results": {},
                 },
             )
-        assert path.endswith("/api/v1/cameras/10/detections/latest")
-        return httpx.Response(
-            200,
-            json={
-                "camera_id": 10,
-                "frame_sequence": 42,
-                "timestamp": 123.0,
-                "status": "ok",
-                "detections": [],
-                "error": None,
-            },
-        )
+        if path.endswith("/api/v1/cameras/10/detections/latest"):
+            return httpx.Response(
+                200,
+                json={
+                    "camera_id": 10,
+                    "frame_sequence": 42,
+                    "timestamp": 123.0,
+                    "status": "ok",
+                    "detections": [],
+                    "error": None,
+                },
+            )
+        if path.endswith("/api/v1/detection-events/pending?limit=100"):
+            return httpx.Response(200, json={"events": []})
+        assert path.endswith("/api/v1/detection-events/ack")
+        return httpx.Response(200, json={"acknowledged": 1})
 
     client = VisionWorkerClient(
         base_url="http://127.0.0.1:8001",
@@ -69,9 +73,17 @@ def test_worker_client_gets_inference_status_and_latest_results():
 
     status = asyncio.run(client.get_inference_status())
     latest = asyncio.run(client.get_latest_detections(10))
+    pending = asyncio.run(client.get_pending_detection_events())
+    acknowledgement = asyncio.run(
+        client.acknowledge_detection_events(
+            [{"source_event_id": "event-id", "revision": 1}]
+        )
+    )
 
     assert status["active_camera_ids"] == [10]
     assert latest["frame_sequence"] == 42
+    assert pending == {"events": []}
+    assert acknowledgement == {"acknowledged": 1}
 
 
 def test_worker_client_restricts_url_to_loopback():
@@ -274,6 +286,7 @@ def test_admin_applies_full_unique_slot_assignment_and_worker_reconcile():
                     {
                         "camera_id": 1,
                         "source": "0",
+                        "region": "North Road",
                         "detection_width": 640,
                         "detection_height": 480,
                         "preprocessing_mode": "fit",
@@ -285,6 +298,7 @@ def test_admin_applies_full_unique_slot_assignment_and_worker_reconcile():
                     {
                         "camera_id": 2,
                         "source": "1",
+                        "region": "North Road",
                         "detection_width": 640,
                         "detection_height": 480,
                         "preprocessing_mode": "fit",

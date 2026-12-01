@@ -1,6 +1,8 @@
 """Request and response models shared by the vision worker API."""
 
+from datetime import datetime
 from typing import Literal
+from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -105,6 +107,7 @@ class CameraRegistryEntry(BaseModel):
 
     camera_id: int = Field(gt=0)
     source: str = Field(min_length=1)
+    region: str | None = None
     detection_width: int = Field(default=640, ge=1, le=7680)
     detection_height: int = Field(default=480, ge=1, le=4320)
     preprocessing_mode: Literal["fit", "crop"] = "fit"
@@ -214,14 +217,19 @@ class DetectionResult(BaseModel):
     """One normalized box with smoothed and raw class labels.
 
     ``class_id`` and ``raw_class_name`` describe the latest YOLO prediction;
-    ``class_name`` is the track-smoothed label.
+    ``class_name`` is the track-smoothed label.  ``yolo_class_id`` and
+    ``yolo_class_name`` are the confidence-weighted track consensus.
     """
 
     class_id: int
     class_name: str
     raw_class_name: str
+    yolo_class_id: int
+    yolo_class_name: str
+    yolo_class_confidence: float = Field(ge=0, le=1)
     vehicle_class: Literal["2W", "4W", "EMG"]
     track_id: int
+    passage_id: UUID | None = None
     confidence: float = Field(ge=0, le=1)
     bbox: dict[str, float]
     preview_bbox: dict[str, float] | None = None
@@ -299,3 +307,56 @@ class BackendInferenceStatusResponse(InferenceStatusResponse):
     decision_feed_available: bool
     decision_feed_error: str | None
     traffic_control: TrafficControlResponse
+
+
+class RecentUniqueDetectionResponse(BaseModel):
+    """Latest observation and locations for one Re-ID event identity."""
+
+    identity_id: str
+    detected_at: datetime
+    locations: list[str]
+    class_code: Literal["2W", "4W", "EMG"]
+    class_label: str
+    yolo_class_id: int | None
+    yolo_class_name: str | None
+    confidence: float = Field(ge=0, le=1)
+    reid_matched: bool
+
+
+class WorkerDetectionEvent(BaseModel):
+    """Idempotent worker event snapshot awaiting backend persistence."""
+
+    source_event_id: UUID
+    revision: int = Field(ge=1)
+    camera_id: int = Field(gt=0)
+    track_id: int = Field(gt=0)
+    road_end: Literal["north", "south"] | None = None
+    passage_id: UUID | None = None
+    class_code: Literal["2W", "4W", "EMG"]
+    yolo_class_id: int = Field(ge=0)
+    yolo_class_name: str = Field(min_length=1)
+    confidence: float = Field(ge=0, le=1)
+    detected_at: datetime
+
+
+class PendingDetectionEventsResponse(BaseModel):
+    """Pending event snapshots requested by the backend consumer."""
+
+    events: list[WorkerDetectionEvent]
+
+
+class DetectionEventAcknowledgement(BaseModel):
+    source_event_id: UUID
+    revision: int = Field(ge=1)
+
+
+class DetectionEventAcknowledgementRequest(BaseModel):
+    """Event revisions the backend committed successfully."""
+
+    events: list[DetectionEventAcknowledgement]
+
+
+class DetectionEventAcknowledgementResponse(BaseModel):
+    """Count of worker event revisions acknowledged by the backend."""
+
+    acknowledged: int = Field(ge=0)

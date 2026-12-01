@@ -66,8 +66,12 @@ def test_authenticated_backend_route_proxies_all_camera_inference_results():
                         "class_id": 7,
                         "class_name": "car",
                         "raw_class_name": "truck",
+                        "yolo_class_id": 7,
+                        "yolo_class_name": "car",
+                        "yolo_class_confidence": 0.9,
                         "vehicle_class": "4W",
                         "track_id": 3,
+                        "passage_id": None,
                         "confidence": 0.9,
                         "bbox": {"x1": 10.0, "y1": 20.0, "x2": 30.0, "y2": 40.0},
                         "preview_bbox": {

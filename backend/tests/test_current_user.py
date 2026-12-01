@@ -125,3 +125,25 @@ def test_login_sets_remembered_token_lifetime(monkeypatch):
 
     assert response.status_code == 200
     assert response.json()["expires_in"] == 7 * 24 * 60 * 60
+
+
+def test_login_returns_json_unauthorized_for_malformed_stored_hash(monkeypatch):
+    monkeypatch.setattr(backend_main, "connection", object())
+    monkeypatch.setattr(backend_main, "cursor", StubCursor({
+        "user_id": UUID("6ce4d9d4-4525-4fee-b324-e04d4feeb820"),
+        "password_hash": "$argon2id$malformed",
+        "role": "ADMINISTRATOR",
+        "status": "ACTIVE",
+    }))
+
+    response = TestClient(backend_main.app).post(
+        "/api/v1/auth/",
+        json={
+            "username": "admin",
+            "password": "test-password",
+            "remember": False,
+        },
+    )
+
+    assert response.status_code == 401
+    assert response.json()["detail"].startswith("Account credentials are incorrect")

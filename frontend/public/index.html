@@ -223,7 +223,10 @@
               "remember": values.remember,
             })
           });
-          const data = await response.json();
+          const data = await window.smartLaneSession.readJsonResponse(
+            response,
+            'Sign-in API',
+          );
           if (!response.ok) {
             throw new Error(data.detail || `Sign-in failed (HTTP ${response.status}).`);
           }

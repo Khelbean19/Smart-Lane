@@ -314,10 +314,20 @@ fairly through its shared detector.
 The detector requires `VISION_MODEL_PATH`; set it to the ONNX model file, such
 as `backend/models_weights/yolo26n.onnx`. The worker exits with an explicit
 error if this variable is missing or blank. ONNX models use Ultralytics'
-ONNX Runtime backend (CPU by default). Inference can be tuned with these worker
-environment variables:
+ONNX Runtime backend (CPU by default). `VISION_REID_MODEL_PATH` selects the
+pretrained crop-embedding model and defaults to
+`backend/models_weights/yolo26n.pt`; its generic YOLO features are the initial
+appearance baseline, not a vehicle-specific Re-ID model. Replace it with a
+validated Ultralytics-compatible vehicle Re-ID checkpoint when available. Crop
+embeddings are used for per-camera association and cross-camera passage
+matching. Embeddings are computed once when a local track is confirmed rather
+than on every frame, to limit the extra inference cost. Validate achieved
+inference FPS and match precision on representative footage before deployment.
+Inference can be tuned with these worker environment variables:
 
 - `VISION_MODEL_PATH` (required; path to the model file)
+- `VISION_REID_MODEL_PATH` (pretrained embedding model path; defaults to
+  `backend/models_weights/yolo26n.pt`)
 - `VISION_MODEL_DEVICE` (defaults to `cpu`; accepts an accelerator/device ID)
 - `VISION_CONFIDENCE_THRESHOLD` (0 through 1, default `0.1`; detections between
   ByteTrack's `0.1` association and `0.25` new-track thresholds can recover an
@@ -369,10 +379,24 @@ ByteTrack instance; its buffer retains tracks for about 1.5 seconds of
 configured inference updates (`ceil(1.5 * VISION_INFERENCE_FPS)`). The
 project-owned settings in `backend/app/vision/bytetrack.yaml` use `0.1` for
 low-confidence association and `0.25` for high-confidence matching and new
-tracks. Track IDs reset when a camera or worker restarts; detection events are
-not persisted.
-The adapter uses Ultralytics' internal `BYTETracker` API and is tested against
-the version pinned in `uv.lock`, so review it when upgrading Ultralytics.
+tracks. Track IDs reset when a camera or worker restarts. Confirmed local tracks
+receive one appearance embedding and are sent through the worker's authenticated
+pending-event and acknowledgement endpoints; the backend persists them in
+`detection_events` with an idempotency key and a shared `passage_id` when a
+North/South appearance match exceeds the default 0.82 cosine-similarity
+threshold within 60 seconds. The worker queue
+and passage embeddings are in-memory, so a worker restart can lose
+unacknowledged events and in-progress matches. Apply
+`backend/scripts/upgrade_detection_events_reid.sql` before deploying against an
+existing database. The crop encoder uses Ultralytics' embedding API and is
+tested against the version pinned in `uv.lock`, so review it when upgrading
+Ultralytics.
+
+The event consumer reads `GET /api/v1/detection-events/pending` and acknowledges
+committed revisions with `POST /api/v1/detection-events/ack`; both worker
+endpoints require `VISION_WORKER_TOKEN`. The default similarity threshold is a
+starting point and has not been calibrated against this project's live camera
+footage.
 
 `bbox` uses detection-input pixel coordinates. `preview_bbox` uses normalized
 coordinates relative to the capped camera preview and accounts for letterbox
@@ -384,14 +408,17 @@ The authenticated main-backend endpoint
 `GET /api/v1/vision/inference/status` proxies the all-camera snapshot for Live
 Control, which continues to poll at the configured target rate. The response
 also includes `live_detections`, `decision_feed_available`, and
-`decision_feed_error`. Live detections are held only in backend memory, contain
-up to the ten most recent newly observed camera/track pairs, and are not written
-to `detection_events`. Each row includes its timestamp, camera ID, class code
-and detector class name, and confidence; the UI adds a temporary
-Work-in-Progress decision placeholder. Vehicle classes and pairing rules are
-loaded from the database once when the backend starts. If that load fails,
-inference status continues to be served but the decision feed is explicitly
-marked unavailable until the backend restarts.
+`decision_feed_error`. That decision feed remains an in-memory view for traffic
+control. The authenticated `GET /api/v1/detection-events/recent` endpoint
+returns up to 10 persisted unique vehicle identities for the Dashboard,
+Reports, and Live Detections UI. It groups linked observations by `passage_id`,
+keeps unmatched `source_event_id` records separate, and returns the latest
+observation plus the camera/end labels seen for that identity. Event-time
+`road_end` snapshots avoid relabeling historical detections when camera slots
+change. Vehicle classes and pairing rules are loaded from the database once
+when the backend starts. If that load fails, inference status continues to be
+served but the decision feed is explicitly marked unavailable until the backend
+restarts.
 
 ### Multi-camera performance notes
 

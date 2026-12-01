@@ -125,6 +125,11 @@ async def reconcile_camera_state(
     statuses from worker state and assigned slot membership.
     """
     active_camera_ids = [slot["camera_id"] for slot in slots if slot["camera_id"] is not None]
+    regions_by_camera = {
+        slot["camera_id"]: slot["region"]
+        for slot in slots
+        if slot["camera_id"] is not None
+    }
     try:
         worker_cameras = await client.request_json(
             "PUT",
@@ -134,6 +139,10 @@ async def reconcile_camera_state(
                     {
                         "camera_id": camera["camera_id"],
                         "source": str(camera["source"]),
+                        "region": (
+                            regions_by_camera.get(camera["camera_id"])
+                            or camera.get("region")
+                        ),
                         "detection_width": camera.get("detection_width", 640),
                         "detection_height": camera.get("detection_height", 480),
                         "preprocessing_mode": camera.get("preprocessing_mode", "fit"),

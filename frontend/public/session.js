@@ -68,6 +68,17 @@
     expireAuthenticationAt(expiresAt);
   }
 
+  async function readJsonResponse(response, requestLabel) {
+    const body = await response.text();
+    try {
+      return JSON.parse(body);
+    } catch {
+      throw new Error(
+        `${requestLabel} returned a non-JSON response (HTTP ${response.status}).`,
+      );
+    }
+  }
+
   async function getCurrentUser({ redirectOnUnauthorized = true } = {}) {
     const authentication = getStoredAuthentication();
     if (!authentication) {
@@ -144,6 +155,7 @@
   window.smartLaneSession = {
     authenticatedFetch,
     getCurrentUser,
+    readJsonResponse,
     getInitials,
     formatRole,
     logout,

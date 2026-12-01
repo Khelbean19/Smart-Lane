@@ -211,12 +211,16 @@ def test_vehicle_tracker_smooths_labels_across_class_id_changes():
     recovered = tracker.update([car], timestamp=0.2)[0]
 
     assert first["class_name"] == first["raw_class_name"] == "car"
+    assert first["yolo_class_id"] == 2
+    assert first["yolo_class_name"] == "car"
     assert flicker["track_id"] == first["track_id"]
     assert flicker["class_name"] == "car"
     assert flicker["class_id"] == 7
     assert flicker["raw_class_name"] == "truck"
     assert recovered["class_name"] == "car"
     assert recovered["raw_class_name"] == "car"
+    assert recovered["yolo_class_id"] == 2
+    assert recovered["yolo_class_name"] == "car"
 
     smoothed = recovered
     for step in range(3, 16):
@@ -226,6 +230,8 @@ def test_vehicle_tracker_smooths_labels_across_class_id_changes():
     assert smoothed["class_id"] == 7
     assert smoothed["class_name"] == "truck"
     assert smoothed["raw_class_name"] == "truck"
+    assert smoothed["yolo_class_id"] == 7
+    assert smoothed["yolo_class_name"] == "truck"
 
     flicker_back = tracker.update([car], timestamp=1.6)[0]
     assert flicker_back["track_id"] == first["track_id"]
@@ -253,6 +259,37 @@ def test_vehicle_tracker_associates_low_confidence_detections():
     )[0]
 
     assert low_confidence["track_id"] == first["track_id"]
+
+
+def test_runner_computes_one_embedding_after_a_local_track_is_observed():
+    class ReIDDetector(FakeDetector):
+        def __init__(self):
+            self.embedding_calls = []
+
+        def embed_detections(self, frame, detections):
+            self.embedding_calls.append(len(detections))
+            return [
+                np.asarray([1.0, 0.0], dtype=np.float32)
+                for _ in detections
+            ]
+
+    detector = ReIDDetector()
+    runner = CameraInferenceRunner(detector, inference_fps=100.0)
+    runner.attach_camera(7, FakeCamera(), region="North End")
+
+    for _ in range(100):
+        result = runner.latest(7)
+        if (
+            result is not None
+            and result["inferences_completed"] >= 5
+            and runner.pending_events()
+        ):
+            break
+        time.sleep(0.01)
+    runner.stop_all()
+
+    assert detector.embedding_calls == [1]
+    assert runner.pending_events()[0]["class_code"] == "4W"
 
 
 def test_vehicle_tracker_reports_unconfirmed_detections_with_stable_ids():
