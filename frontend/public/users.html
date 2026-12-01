@@ -405,9 +405,12 @@
       const [isLoading, setIsLoading] = useState(true);
       const [errorMessage, setErrorMessage] = useState('');
 
-      useEffect(() => {
-        let isMounted = true;
-        window.smartLaneSession.authenticatedFetch('/api/v1/users/')
+      const [editing, setEditing] = useState(null);
+      const [editError, setEditError] = useState('');
+      const [isSaving, setIsSaving] = useState(false);
+
+      const loadUsers = () => {
+        return window.smartLaneSession.authenticatedFetch('/api/v1/users/')
           .then(async (response) => {
             const result = await response.json();
             if (!response.ok) {
@@ -416,30 +419,105 @@
             if (!Array.isArray(result.data)) {
               throw new Error('The users response has an invalid format.');
             }
-            if (isMounted) {
-              setUsers(result.data.map((user) => {
-                const lastLogin = user.last_login ? new Date(user.last_login) : null;
-                return {
-                  id: user.user_id,
-                  name: user.full_name,
-                  username: user.username,
-                  role: user.role === 'ADMINISTRATOR' ? 'Administrator' : 'Traffic enforcer',
-                  status: user.status === 'ACTIVE' ? 'Active' : 'Disabled',
-                  lastDate: lastLogin ? userDateFormatter.format(lastLogin) : 'Never',
-                  lastTime: lastLogin ? `${userTimeFormatter.format(lastLogin)} PHT` : '',
-                };
-              }));
-            }
+            setErrorMessage('');
+            setUsers(result.data.map((user) => {
+              const lastLogin = user.last_login ? new Date(user.last_login) : null;
+              return {
+                id: user.user_id,
+                name: user.full_name,
+                username: user.username,
+                email: user.email || '',
+                phone: user.phone || '',
+                rawRole: user.role,
+                rawStatus: user.status,
+                role: user.role === 'ADMINISTRATOR' ? 'Administrator' : 'Traffic enforcer',
+                status: user.status === 'ACTIVE' ? 'Active' : 'Disabled',
+                lastDate: lastLogin ? userDateFormatter.format(lastLogin) : 'Never',
+                lastTime: lastLogin ? `${userTimeFormatter.format(lastLogin)} PHT` : '',
+              };
+            }));
           })
           .catch((error) => {
             console.error(error);
-            if (isMounted) setErrorMessage(error.message || 'Could not load user accounts.');
+            setErrorMessage(error.message || 'Could not load user accounts.');
           })
-          .finally(() => {
-            if (isMounted) setIsLoading(false);
-          });
-        return () => { isMounted = false; };
-      }, []);
+          .finally(() => setIsLoading(false));
+      };
+
+      useEffect(() => { loadUsers(); }, []);
+
+      const startEdit = (user) => {
+        setEditError('');
+        setEditing({
+          id: user.id,
+          fullName: user.name,
+          username: user.username,
+          email: user.email,
+          phone: user.phone,
+          role: user.rawRole,
+          status: user.rawStatus,
+        });
+      };
+
+      const handleEditChange = (event) => {
+        const { name, value } = event.target;
+        setEditing((prev) => ({ ...prev, [name]: value }));
+      };
+
+      const saveEdit = async (event) => {
+        event.preventDefault();
+        setEditError('');
+        setIsSaving(true);
+        try {
+          const body = {
+            full_name: editing.fullName,
+            username: editing.username,
+            phone: editing.phone,
+            role: editing.role,
+            status: editing.status,
+          };
+          if (editing.email) body.email = editing.email;
+          const response = await window.smartLaneSession.authenticatedFetch(
+            `/api/v1/users/${editing.id}`,
+            {
+              method: 'PATCH',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(body),
+            },
+          );
+          const result = await response.json();
+          if (!response.ok) {
+            const detail = Array.isArray(result.detail)
+              ? result.detail.map((item) => `${(item.loc || []).slice(-1)[0]}: ${item.msg}`).join('; ')
+              : result.detail;
+            throw new Error(detail || `Could not update user (HTTP ${response.status}).`);
+          }
+          setEditing(null);
+          await loadUsers();
+        } catch (error) {
+          setEditError(error.message || 'Could not update user account.');
+        } finally {
+          setIsSaving(false);
+        }
+      };
+
+      const deleteUser = async (user) => {
+        if (!window.confirm(`Delete ${user.name} (${user.username})? This cannot be undone.`)) return;
+        setErrorMessage('');
+        try {
+          const response = await window.smartLaneSession.authenticatedFetch(
+            `/api/v1/users/${user.id}`,
+            { method: 'DELETE' },
+          );
+          const result = await response.json();
+          if (!response.ok) {
+            throw new Error(result.detail || `Could not delete user (HTTP ${response.status}).`);
+          }
+          await loadUsers();
+        } catch (error) {
+          setErrorMessage(error.message || 'Could not delete user account.');
+        }
+      };
 
       return (
         <section className="panel">
@@ -452,6 +530,51 @@
 
           {errorMessage && (
             <p className="form-message form-message--error" role="alert">{errorMessage}</p>
+          )}
+
+          {editing && (
+            <form className="stack-form" onSubmit={saveEdit}>
+              <h3 className="panel__title">Edit user</h3>
+              {editError && (
+                <p className="form-message form-message--error" role="alert">{editError}</p>
+              )}
+              <div className="field">
+                <label className="field__label" htmlFor="edit-fullName">Full name</label>
+                <input className="field__input" id="edit-fullName" name="fullName" type="text" value={editing.fullName} onChange={handleEditChange} required />
+              </div>
+              <div className="field">
+                <label className="field__label" htmlFor="edit-username">Username</label>
+                <input className="field__input" id="edit-username" name="username" type="text" value={editing.username} onChange={handleEditChange} required />
+              </div>
+              <div className="field">
+                <label className="field__label" htmlFor="edit-email">Email</label>
+                <input className="field__input" id="edit-email" name="email" type="email" value={editing.email} onChange={handleEditChange} />
+              </div>
+              <div className="field">
+                <label className="field__label" htmlFor="edit-phone">Phone Number</label>
+                <input className="field__input" id="edit-phone" name="phone" type="text" value={editing.phone} onChange={handleEditChange} required />
+              </div>
+              <div className="field">
+                <label className="field__label" htmlFor="edit-role">Role</label>
+                <select className="field__input field__select" id="edit-role" name="role" value={editing.role} onChange={handleEditChange}>
+                  {ROLES.map((role) => (<option key={role} value={role}>{role}</option>))}
+                </select>
+              </div>
+              <div className="field">
+                <label className="field__label" htmlFor="edit-status">Status</label>
+                <select className="field__input field__select" id="edit-status" name="status" value={editing.status} onChange={handleEditChange}>
+                  {STATUSES.map((status) => (<option key={status} value={status}>{status}</option>))}
+                </select>
+              </div>
+              <div className="button-row">
+                <button type="submit" className="action-button action-button--green action-button--full" disabled={isSaving}>
+                  {isSaving ? 'Saving…' : 'Save changes'}
+                </button>
+                <button type="button" className="action-button action-button--light action-button--full" onClick={() => setEditing(null)}>
+                  Cancel
+                </button>
+              </div>
+            </form>
           )}
 
           <div className="table-wrap">
@@ -495,9 +618,10 @@
                         BACKEND: Lagyan nyo ng onClick yung Edit, Disable and Reset password per row. Yung Disable ay gawing Enable pag Disabled na yung user.
                       */}
                       <div className="row-actions">
-                        <button type="button" className="row-action row-action--edit">Edit</button>
+                        <button type="button" className="row-action row-action--edit" onClick={() => startEdit(user)}>Edit</button>
                         <button type="button" className="row-action row-action--disable">Disable</button>
                         <button type="button" className="row-action row-action--reset">Reset password</button>
+                        <button type="button" className="row-action row-action--disable" onClick={() => deleteUser(user)}>Delete</button>
                       </div>
                     </td>
                   </tr>

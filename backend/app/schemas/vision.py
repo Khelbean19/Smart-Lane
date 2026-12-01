@@ -1,8 +1,10 @@
 """Request and response models shared by the vision worker API."""
 
-from typing import Any, Literal
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+from .override import OverrideAction
 
 
 class CameraConfigUpdate(BaseModel):
@@ -209,10 +211,15 @@ class CameraPreprocessingResponse(CameraSlotsResponse):
 
 
 class DetectionResult(BaseModel):
-    """One normalized YOLO box and class prediction."""
+    """One normalized box with smoothed and raw class labels.
+
+    ``class_id`` and ``raw_class_name`` describe the latest YOLO prediction;
+    ``class_name`` is the track-smoothed label.
+    """
 
     class_id: int
     class_name: str
+    raw_class_name: str
     vehicle_class: Literal["2W", "4W", "EMG"]
     track_id: int
     confidence: float = Field(ge=0, le=1)
@@ -243,3 +250,52 @@ class InferenceStatusResponse(BaseModel):
     inference_fps: float = Field(gt=0)
     actual_inference_fps: float = Field(default=0, ge=0)
     inferences_completed: int = Field(default=0, ge=0)
+
+
+class LiveDetectionResponse(BaseModel):
+    """One newly observed tracked vehicle retained for the live UI."""
+
+    detection_id: int
+    camera_id: int
+    timestamp: float
+    class_code: str
+    class_name: str
+    confidence: float = Field(ge=0, le=1)
+    decision: Literal["Go", "Wait"]
+
+
+class VirtualSignalResponse(BaseModel):
+    """Current virtual signal state for one road end."""
+
+    end: Literal["north", "south"]
+    label: str
+    camera_id: int | None
+    light: Literal["red", "green"]
+    decision: Literal["Go", "Wait"]
+    waiting_counts: dict[str, int]
+
+
+class TrafficControlResponse(BaseModel):
+    """Automatic virtual signal decision and any fail-safe warning."""
+
+    automatic_available: bool
+    warning: str | None
+    mode: Literal["AUTO", "MANUAL", "EMERGENCY"] = "AUTO"
+    action: OverrideAction | None = None
+    expires_at: float | None = None
+    remaining_seconds: int | None = None
+    signals: list[VirtualSignalResponse]
+    direction: str
+    pairing: str
+    reason: str
+    next_change_seconds: int | None = Field(default=None, ge=0)
+    progress: int = Field(ge=0, le=100)
+
+
+class BackendInferenceStatusResponse(InferenceStatusResponse):
+    """Worker status plus live detections and virtual traffic decisions."""
+
+    live_detections: list[LiveDetectionResponse]
+    decision_feed_available: bool
+    decision_feed_error: str | None
+    traffic_control: TrafficControlResponse

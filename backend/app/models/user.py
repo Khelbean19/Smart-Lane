@@ -18,6 +18,20 @@ class UserIn(BaseModel):
     status: str = Field(description="Account status, such as ACTIVE or DISABLED.")
 
 
+class UserUpdate(BaseModel):
+    """Editable account fields; omitted fields are left unchanged."""
+
+    full_name: str | None = None
+    username: str | None = None
+    email: str | None = Field(
+        default=None,
+        pattern=r"^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$",
+    )
+    phone: str | None = Field(default=None, min_length=12, max_length=12, pattern=r"63[0-9]{10}")
+    role: str | None = None
+    status: str | None = None
+
+
 class UserAuth(BaseModel):
     username: str = Field(description="Account username or email address.")
     password: str = Field(description="Account password.")
