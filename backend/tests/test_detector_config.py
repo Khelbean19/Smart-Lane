@@ -24,7 +24,7 @@ def test_detector_config_defaults_to_bundled_model_and_documented_values(monkeyp
 
     assert get_detector_config() == {
         "model_path": str(MODELS_DIR / "yolo26n.pt"),
-        "confidence": 0.4,
+        "confidence": 0.1,
         "iou": 0.5,
         "image_size": 640,
         "device": "cpu",

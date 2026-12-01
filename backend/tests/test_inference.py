@@ -171,23 +171,100 @@ def test_vehicle_tracker_preserves_ids_during_motion_and_brief_misses():
         "class_id": 2,
         "class_name": "car",
         "confidence": 0.9,
-        "bbox": {"x1": 0.0, "y1": 0.0, "x2": 10.0, "y2": 10.0},
+        "bbox": {"x1": 0.0, "y1": 0.0, "x2": 20.0, "y2": 20.0},
     }
 
-    first = tracker.update([detection], now=0.0)
+    first = tracker.update([detection])[0]
     moved = tracker.update(
         [{
             **detection,
-            "bbox": {"x1": 1.0, "y1": 0.0, "x2": 11.0, "y2": 10.0},
-        }],
-        now=0.5,
-    )
-    tracker.update([], now=1.0)
-    reacquired = tracker.update([detection], now=1.9)
-    expired = tracker.update([detection], now=3.5)
+            "bbox": {"x1": 8.0, "y1": 0.0, "x2": 28.0, "y2": 20.0},
+        }]
+    )[0]
+    tracker.update([])
+    reacquired = tracker.update(
+        [{
+            **detection,
+            "bbox": {"x1": 20.0, "y1": 0.0, "x2": 40.0, "y2": 20.0},
+        }]
+    )[0]
 
-    assert first[0]["track_id"] == moved[0]["track_id"] == reacquired[0]["track_id"]
-    assert expired[0]["track_id"] != reacquired[0]["track_id"]
+    assert first["track_id"] == moved["track_id"] == reacquired["track_id"]
+
+
+def test_vehicle_tracker_associates_low_confidence_detections():
+    tracker = VehicleTracker()
+    detection = {
+        "class_id": 2,
+        "class_name": "car",
+        "confidence": 0.9,
+        "bbox": {"x1": 0.0, "y1": 0.0, "x2": 10.0, "y2": 10.0},
+    }
+
+    first = tracker.update([detection])[0]
+    low_confidence = tracker.update(
+        [{
+            **detection,
+            "confidence": 0.15,
+            "bbox": {"x1": 2.0, "y1": 0.0, "x2": 12.0, "y2": 10.0},
+        }]
+    )[0]
+
+    assert low_confidence["track_id"] == first["track_id"]
+
+
+def test_vehicle_tracker_reports_unconfirmed_detections_with_stable_ids():
+    tracker = VehicleTracker()
+    first = {
+        "class_id": 2,
+        "class_name": "car",
+        "confidence": 0.9,
+        "bbox": {"x1": 0.0, "y1": 0.0, "x2": 10.0, "y2": 10.0},
+    }
+    second = {
+        **first,
+        "bbox": {"x1": 100.0, "y1": 0.0, "x2": 110.0, "y2": 10.0},
+    }
+
+    tracker.update([first])
+    new_detection = tracker.update([first, second])
+    confirmed = tracker.update([first, second])
+
+    assert len(new_detection) == 2
+    assert new_detection[0]["track_id"] != new_detection[1]["track_id"]
+    assert confirmed[1]["track_id"] == new_detection[1]["track_id"]
+
+
+def test_vehicle_tracker_uses_fps_scaled_buffer_and_resets():
+    tracker = VehicleTracker(inference_fps=10.0)
+    detection = {
+        "class_id": 2,
+        "class_name": "car",
+        "confidence": 0.9,
+        "bbox": {"x1": 0.0, "y1": 0.0, "x2": 10.0, "y2": 10.0},
+    }
+    first_id = tracker.update([detection])[0]["track_id"]
+
+    assert tracker.track_buffer == 15
+    assert VehicleTracker(inference_fps=12.5).track_buffer == 19
+
+    for _ in range(tracker.track_buffer + 1):
+        tracker.update([])
+    expired = tracker.update([detection])[0]
+    assert expired["track_id"] != first_id
+
+    tracker.reset()
+    assert tracker.update([detection])[0]["track_id"] == 1
+
+
+def test_runner_creates_an_independent_tracker_for_each_camera():
+    runner = CameraInferenceRunner(FakeDetector(), inference_fps=10.0)
+    first_camera = runner._new_camera_state(1, FakeCamera())
+    second_camera = runner._new_camera_state(2, FakeCamera())
+
+    assert first_camera.tracker is not second_camera.tracker
+    assert first_camera.tracker.track_buffer == 15
+    assert second_camera.tracker.track_buffer == 15
 
 
 def test_vehicle_tracker_filters_nonvehicles_and_keeps_classes_distinct():
@@ -213,8 +290,8 @@ def test_vehicle_tracker_filters_nonvehicles_and_keeps_classes_distinct():
         },
     ]
 
-    tracked = tracker.update(detections, now=0.0)
-    reordered = tracker.update([detections[1], detections[0]], now=0.5)
+    tracked = tracker.update(detections)
+    reordered = tracker.update([detections[1], detections[0]])
 
     assert len(tracked) == 2
     assert tracked[0]["vehicle_class"] == "4W"

@@ -92,7 +92,7 @@ def get_detector_config() -> DetectorConfig:
 
     return {
         "model_path": model_path,
-        "confidence": _unit_interval_float("VISION_CONFIDENCE_THRESHOLD", 0.4),
+        "confidence": _unit_interval_float("VISION_CONFIDENCE_THRESHOLD", 0.1),
         "iou": _unit_interval_float("VISION_IOU_THRESHOLD", 0.5),
         "image_size": _positive_int("VISION_MODEL_IMAGE_SIZE", 640),
         "device": device,
@@ -106,7 +106,7 @@ class YOLODetector:
         self,
         model_path: str | Path,
         *,
-        confidence: float = 0.4,
+        confidence: float = 0.1,
         iou: float = 0.5,
         image_size: int = 640,
         device: str = "cpu",

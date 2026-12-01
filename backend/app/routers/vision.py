@@ -27,17 +27,18 @@ is pending rather than that the database write failed.
 
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
 
 from ..schemas.camera import ApplyCameraAssignments
 from ..schemas.vision import (
+    BackendInferenceStatusResponse,
     CameraAssignmentsResponse,
     CameraPreprocessingResponse,
     CameraPreprocessingSettingsUpdate,
     CameraSlotsResponse,
-    InferenceStatusResponse,
 )
+from ..logic.decision import DecisionModule
 from ..services.camera_repository import (
     CameraDatabaseUnavailable,
     CameraRepository,
@@ -56,6 +57,14 @@ from .auth import get_admin_user, get_current_user
 
 
 router = APIRouter()
+
+
+def get_decision_module(request: Request) -> DecisionModule:
+    """Return the process-wide decision module configured at startup."""
+    decision_module = getattr(request.app.state, "decision_module", None)
+    if not isinstance(decision_module, DecisionModule):
+        raise RuntimeError("DecisionModule is not configured on the FastAPI app.")
+    return decision_module
 
 
 def get_vision_worker_client() -> VisionWorkerClient:
@@ -398,16 +407,21 @@ async def update_camera_preprocessing_settings(
 
 @router.get(
     "/api/v1/vision/inference/status",
-    response_model=InferenceStatusResponse,
+    response_model=BackendInferenceStatusResponse,
     tags=["Vision"],
 )
 async def get_vision_inference_status(
     current_user: Annotated[dict[str, Any], Depends(get_current_user)],
     client: Annotated[VisionWorkerClient, Depends(get_vision_worker_client)],
+    decision_module: Annotated[DecisionModule, Depends(get_decision_module)],
 ) -> dict[str, Any]:
     """Return worker inference snapshots through the authenticated API."""
     try:
-        return await client.get_inference_status()
+        inference_status = await client.get_inference_status()
+        return {
+            **inference_status,
+            **decision_module.update_inference_status(inference_status),
+        }
     except VisionWorkerResponseError as error:
         status_code = 503 if error.status_code == 503 else 502
         raise HTTPException(

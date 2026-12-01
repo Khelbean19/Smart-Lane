@@ -14,6 +14,7 @@ dependencies = [
     "httpx",
     "opencv-python",
     "ultralytics",
+    "lap>=0.5.12",
     "reportlab",
     "pytest",
     "loguru>=0.8.0",

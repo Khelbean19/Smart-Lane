@@ -267,7 +267,9 @@ can be changed or inference tuned with these worker environment variables:
 
 - `VISION_MODEL_PATH` (defaults to the bundled `backend/models_weights/yolo26n.pt`)
 - `VISION_MODEL_DEVICE` (defaults to `cpu`; accepts an accelerator/device ID)
-- `VISION_CONFIDENCE_THRESHOLD` (0 through 1, default `0.4`)
+- `VISION_CONFIDENCE_THRESHOLD` (0 through 1, default `0.1`; detections between
+  ByteTrack's `0.1` association and `0.25` new-track thresholds can recover an
+  existing track)
 - `VISION_IOU_THRESHOLD` (0 through 1, default `0.5`)
 - `VISION_MODEL_IMAGE_SIZE` (positive integer, default `640`)
 - `VISION_MODEL_CLASSES` (optional comma-separated, unique non-negative class IDs)
@@ -310,9 +312,15 @@ The worker exposes authenticated inference data through:
 Both endpoints require `VISION_WORKER_TOKEN`. The latest-result endpoint
 reports one result per frame sequence and is not a detection queue. Each
 vehicle detection includes a per-camera in-memory `track_id`, a `vehicle_class`
-group, and its native model `class_name`. Track IDs survive brief missed
-detections, expire after 1.5 seconds, and reset when a camera or worker
-restarts; detection events are not persisted.
+group, and its native model `class_name`. Each camera has an independent
+ByteTrack instance; its buffer retains tracks for about 1.5 seconds of
+configured inference updates (`ceil(1.5 * VISION_INFERENCE_FPS)`). The
+project-owned settings in `backend/app/vision/bytetrack.yaml` use `0.1` for
+low-confidence association and `0.25` for high-confidence matching and new
+tracks. Track IDs reset when a camera or worker restarts; detection events are
+not persisted.
+The adapter uses Ultralytics' internal `BYTETracker` API and is tested against
+the version pinned in `uv.lock`, so review it when upgrading Ultralytics.
 
 `bbox` uses detection-input pixel coordinates. `preview_bbox` uses normalized
 coordinates relative to the capped camera preview and accounts for letterbox
@@ -322,7 +330,16 @@ worker-wide and per-camera rates, while `inference_duration_ms` reports the
 latest model-call duration; `inferences_completed` counts completed model calls.
 The authenticated main-backend endpoint
 `GET /api/v1/vision/inference/status` proxies the all-camera snapshot for Live
-Control, which continues to poll at the configured target rate.
+Control, which continues to poll at the configured target rate. The response
+also includes `live_detections`, `decision_feed_available`, and
+`decision_feed_error`. Live detections are held only in backend memory, contain
+up to the ten most recent newly observed camera/track pairs, and are not written
+to `detection_events`. Each row includes its timestamp, camera ID, class code
+and detector class name, and confidence; the UI adds a temporary
+Work-in-Progress decision placeholder. Vehicle classes and pairing rules are
+loaded from the database once when the backend starts. If that load fails,
+inference status continues to be served but the decision feed is explicitly
+marked unavailable until the backend restarts.
 
 ### Multi-camera performance notes
 

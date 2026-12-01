@@ -36,6 +36,7 @@ from loguru import logger
 from psycopg2.extras import RealDictCursor
 
 from . import database
+from .logic.decision import DecisionModule
 from .routers.auth import (
     authenticate_user,
     get_admin_user,
@@ -78,6 +79,23 @@ database_lock = RLock()
 
 if connection:
     cursor = connection.cursor(cursor_factory=RealDictCursor)
+    try:
+        decision_module = DecisionModule.load(connection, cursor, database_lock)
+    except Exception:
+        logger.exception(
+            "Could not load decision configuration; the live decision feed "
+            "will remain unavailable until the backend restarts."
+        )
+        decision_module = DecisionModule.unavailable()
+else:
+    logger.error(
+        "Could not load decision configuration because the database is "
+        "unavailable; the live decision feed will remain unavailable until "
+        "the backend restarts."
+    )
+    decision_module = DecisionModule.unavailable()
+
+app.state.decision_module = decision_module
 
 app.include_router(auth_router)
 app.include_router(users_router)

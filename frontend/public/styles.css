@@ -1160,7 +1160,7 @@ body {
   white-space: nowrap;
 }
 
-/* BACKEND: badge--go and badge--wait are picked from the event decision ('Go' or 'Wait'). badge--online is the system status. */
+/* BACKEND: badge--go and badge--wait are picked from the event decision ('Go' or 'Wait'). */
 .badge--online,
 .badge--soft,
 .badge--go {
@@ -1171,6 +1171,11 @@ body {
 .badge--wait {
   background: #fbe4e6;
   color: #c0392f;
+}
+
+.badge--progress {
+  background: #e8edf2;
+  color: #475569;
 }
 
 .stat-card {

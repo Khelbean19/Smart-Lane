@@ -2,6 +2,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from app.routers.auth import get_current_user
+from app.logic.decision import DecisionModule
 from app.routers.vision import (
     get_vision_worker_client,
     router as vision_router,
@@ -20,6 +21,20 @@ class FakeVisionWorkerClient:
         if self.error is not None:
             raise self.error
         return self.status
+
+
+def decision_module():
+    return DecisionModule(
+        [
+            {
+                "class_id": 1,
+                "class_code": "4W",
+                "class_label": "Four-wheeler",
+                "priority": 2,
+            }
+        ],
+        [],
+    )
 
 
 def test_authenticated_backend_route_proxies_all_camera_inference_results():
@@ -56,6 +71,7 @@ def test_authenticated_backend_route_proxies_all_camera_inference_results():
     worker_client = FakeVisionWorkerClient(status)
     app = FastAPI()
     app.include_router(vision_router)
+    app.state.decision_module = decision_module()
     app.dependency_overrides[get_current_user] = lambda: {
         "user_id": "test-user",
         "role": "USER",
@@ -71,6 +87,11 @@ def test_authenticated_backend_route_proxies_all_camera_inference_results():
     assert "detector" not in response.json()
     assert response.json()["inference_fps"] == 10.0
     assert response.json()["actual_inference_fps"] == 0
+    assert response.json()["decision_feed_available"] is True
+    assert response.json()["decision_feed_error"] is None
+    assert len(response.json()["live_detections"]) == 1
+    assert response.json()["live_detections"][0]["camera_id"] == 7
+    assert response.json()["live_detections"][0]["class_code"] == "4W"
     assert response.json()["camera_results"]["7"]["actual_inference_fps"] == 0
     detection = response.json()["camera_results"]["7"]["detections"][0]
     assert detection["vehicle_class"] == "4W"
@@ -89,6 +110,7 @@ def test_backend_route_returns_worker_error_detail():
     )
     app = FastAPI()
     app.include_router(vision_router)
+    app.state.decision_module = decision_module()
     app.dependency_overrides[get_current_user] = lambda: {
         "user_id": "test-user",
         "role": "USER",
@@ -101,3 +123,27 @@ def test_backend_route_returns_worker_error_detail():
     assert response.json()["detail"] == (
         "The vision worker returned HTTP 401: Worker control authentication required."
     )
+
+
+def test_backend_route_preserves_inference_status_when_decision_cache_is_unavailable():
+    worker_status = {
+        "active_camera_ids": [7],
+        "camera_results": {},
+        "inference_fps": 10.0,
+    }
+    worker_client = FakeVisionWorkerClient(worker_status)
+    app = FastAPI()
+    app.include_router(vision_router)
+    app.state.decision_module = DecisionModule.unavailable()
+    app.dependency_overrides[get_current_user] = lambda: {
+        "user_id": "test-user",
+        "role": "USER",
+    }
+    app.dependency_overrides[get_vision_worker_client] = lambda: worker_client
+
+    response = TestClient(app).get("/api/v1/vision/inference/status")
+
+    assert response.status_code == 200
+    assert response.json()["active_camera_ids"] == [7]
+    assert response.json()["decision_feed_available"] is False
+    assert response.json()["live_detections"] == []

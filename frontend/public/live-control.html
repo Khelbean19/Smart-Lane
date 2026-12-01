@@ -26,7 +26,7 @@
   <script type="text/babel">
 
     /* 
-    BACKEND: Lahat ng data sa page nato galing sa constants sa baba (EMERGENCY, SIGNALS, DECISION, DETECTIONS, MODES).
+    BACKEND: Lahat ng data sa page nato galing sa constants sa baba (EMERGENCY, SIGNALS, DECISION, MODES).
     REPLACE NYO YUNG CONSTANTS. DUN NYO ILAGAY YUNG API DATA.*/ 
     // BACKEND: EMERGENCY - Pag active: true magiging red yung banner. Yung title and text ay strings lang.
     const EMERGENCY = {
@@ -43,17 +43,6 @@
 
     // BACKEND: DECISION - Yung seconds ay natitirang seconds bago mag change ng decision. Yung progress ay number from 0 to 100 para sa bar.
     const DECISION = { direction: 'A: North → B: South', pairing: '2W + 2W', seconds: 18, progress: 35 };
-
-    // BACKEND: DETECTIONS - latest detections, newest first (alam nyo nayan). Gawin nyong unique yung id (eto gagamitin as row key). YUNG decision kailangan exactly 'Go' or 'Wait' kase it picks the badge color. Yung time is HH:MM:SS in PHT.
-    const DETECTIONS = [
-      { id: 1, time: '15:24:08', end: 'A / North', vehicle: '4W · car', confidence: '98.4%', decision: 'Go' },
-      { id: 2, time: '15:24:06', end: 'B / South', vehicle: '2W · bicycle', confidence: '96.2%', decision: 'Wait' },
-      { id: 3, time: '15:24:04', end: 'A / North', vehicle: '2W · motorcycle', confidence: '95.7%', decision: 'Go' },
-      { id: 4, time: '15:24:02', end: 'B / South', vehicle: '2W · motorcycle', confidence: '94.8%', decision: 'Wait' },
-      { id: 5, time: '15:23:59', end: 'B / South', vehicle: '4W · van', confidence: '97.1%', decision: 'Wait' },
-      { id: 6, time: '15:23:56', end: 'A / North', vehicle: '2W · bicycle', confidence: '96.8%', decision: 'Go' },
-      { id: 7, time: '15:23:55', end: 'A / North', vehicle: '2W · bicycle', confidence: '96.8%', decision: 'Go' },
-    ];
 
     // BACKEND: MODES - 'Manual' or 'Automatic' lang to.
     const MODES = ['Manual', 'Automatic'];
@@ -800,7 +789,23 @@
     }
 
 
-    function LiveDetections() {
+    function formatDetectionTime(timestamp) {
+      return new Date(timestamp * 1000).toLocaleTimeString('en-PH', {
+        timeZone: 'Asia/Manila',
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit',
+        hour12: false,
+      });
+    }
+
+    function LiveDetections({ inferenceStatus, inferenceError, cameraState }) {
+      const detections = inferenceStatus?.live_detections || [];
+      const feedUnavailable = inferenceStatus?.decision_feed_available === false;
+      const emptyMessage = feedUnavailable
+        ? inferenceStatus.decision_feed_error || 'Live detections are unavailable.'
+        : inferenceError || 'Waiting for vehicle detections.';
+
       return (
         <section className="panel">
           <div className="panel__header panel__header--center">
@@ -823,20 +828,30 @@
                 </tr>
               </thead>
               <tbody>
-                {DETECTIONS.map((detection) => (
-                  <tr key={detection.id}>
-                    <td>{detection.time}</td>
-                    <td>{detection.end}</td>
-                    <td>{detection.vehicle}</td>
-                    <td>{detection.confidence}</td>
-                    <td>
-                      <span className={`badge badge--${detection.decision.toLowerCase()}`}>
-                        <span className="badge__dot" />
-                        {detection.decision}
-                      </span>
-                    </td>
-                  </tr>
-                ))}
+                {detections.map((detection) => {
+                  const slot = cameraState?.slots.find(
+                    (item) => item.camera_id === detection.camera_id,
+                  );
+                  const cameraName = slot?.camera_name || `Camera ${detection.camera_id}`;
+                  const roadEnd = slot?.region || 'Unknown road end';
+                  return (
+                    <tr key={detection.detection_id}>
+                      <td>{formatDetectionTime(detection.timestamp)}</td>
+                      <td>{cameraName} / {roadEnd}</td>
+                      <td>{detection.class_code} · {detection.class_name}</td>
+                      <td>{(detection.confidence * 100).toFixed(1)}%</td>
+                      <td>
+                        <span className="badge badge--progress">
+                          <span className="badge__dot" />
+                          Work-in-Progress
+                        </span>
+                      </td>
+                    </tr>
+                  );
+                })}
+                {detections.length === 0 && (
+                  <tr><td colSpan="5">{emptyMessage}</td></tr>
+                )}
               </tbody>
             </table>
           </div>
@@ -903,15 +918,9 @@
       }, []);
 
       useEffect(() => {
-        if (!hasOnlineCamera) {
-          setInferenceStatus(null);
-          setInferenceError('');
-          return undefined;
-        }
-
         let isMounted = true;
         let timer = null;
-        let interval = 100;
+        let interval = hasOnlineCamera ? 100 : 1000;
 
         async function refreshInferenceStatus() {
           const requestStartedAt = performance.now();
@@ -1033,7 +1042,11 @@
               />
               <div className="split split--right">
                 <ManualControl />
-                <LiveDetections />
+                <LiveDetections
+                  inferenceStatus={inferenceStatus}
+                  inferenceError={inferenceError}
+                  cameraState={cameraState}
+                />
               </div>
             </div>
           </main>

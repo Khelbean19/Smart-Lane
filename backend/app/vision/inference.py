@@ -5,12 +5,19 @@ import threading
 import time
 from collections import deque
 from dataclasses import dataclass
+from math import ceil, isfinite
+from pathlib import Path
 from typing import Any, Protocol
 
 import numpy as np
+from ultralytics.cfg import get_cfg
+from ultralytics.engine.results import Boxes
+from ultralytics.trackers.byte_tracker import BYTETracker, TrackState
 
 
 logger = logging.getLogger(__name__)
+BYTETRACK_CONFIG_PATH = Path(__file__).with_name("bytetrack.yaml")
+TRACK_RETENTION_SECONDS = 1.5
 
 VEHICLE_CLASS_GROUPS = {
     "2w": "2W",
@@ -48,121 +55,117 @@ def vehicle_class_group(class_name: str) -> str | None:
     return VEHICLE_CLASS_GROUPS.get(normalized_name)
 
 
-@dataclass
-class _Track:
-    track_id: int
-    class_id: int
-    bbox: dict[str, float]
-    last_seen: float
-
-
-def _bbox_iou(left: dict[str, float], right: dict[str, float]) -> float:
-    intersection_width = max(
-        0.0,
-        min(left["x2"], right["x2"]) - max(left["x1"], right["x1"]),
-    )
-    intersection_height = max(
-        0.0,
-        min(left["y2"], right["y2"]) - max(left["y1"], right["y1"]),
-    )
-    intersection = intersection_width * intersection_height
-    left_area = max(0.0, left["x2"] - left["x1"]) * max(
-        0.0,
-        left["y2"] - left["y1"],
-    )
-    right_area = max(0.0, right["x2"] - right["x1"]) * max(
-        0.0,
-        right["y2"] - right["y1"],
-    )
-    union = left_area + right_area - intersection
-    return intersection / union if union > 0 else 0.0
-
-
 class VehicleTracker:
     def __init__(
         self,
         *,
-        max_age_seconds: float = 1.5,
-        iou_threshold: float = 0.3,
+        inference_fps: float = 10.0,
     ) -> None:
-        if max_age_seconds <= 0:
-            raise ValueError("Track retention must be positive.")
-        if not 0 <= iou_threshold <= 1:
-            raise ValueError("Tracker IoU threshold must be between 0 and 1.")
-        self.max_age_seconds = max_age_seconds
-        self.iou_threshold = iou_threshold
-        self._tracks: dict[int, _Track] = {}
+        if not isfinite(inference_fps) or inference_fps <= 0:
+            raise ValueError("Inference FPS must be positive and finite.")
+        self.track_buffer = ceil(TRACK_RETENTION_SECONDS * inference_fps)
+        self._tracker_args = get_cfg(str(BYTETRACK_CONFIG_PATH))
+        self._tracker_args.track_buffer = self.track_buffer
+        self._trackers: dict[int, BYTETracker] = {}
+        self._track_ids: dict[tuple[int, int], int] = {}
         self._next_track_id = 1
 
     def update(
         self,
         detections: list[dict[str, Any]],
-        *,
-        now: float | None = None,
     ) -> list[dict[str, Any]]:
-        timestamp = time.monotonic() if now is None else now
-        self._tracks = {
-            track_id: track
-            for track_id, track in self._tracks.items()
-            if timestamp - track.last_seen <= self.max_age_seconds
-        }
+        grouped_detections: dict[
+            int,
+            list[tuple[int, dict[str, Any], str]],
+        ] = {}
+        for detection_index, detection in enumerate(detections):
+            vehicle_class = vehicle_class_group(detection["class_name"])
+            if vehicle_class is not None:
+                grouped_detections.setdefault(detection["class_id"], []).append(
+                    (detection_index, detection, vehicle_class)
+                )
 
-        vehicle_detections = [
-            (detection, vehicle_class_group(detection["class_name"]))
-            for detection in detections
-        ]
-        vehicle_detections = [
-            (detection, vehicle_class)
-            for detection, vehicle_class in vehicle_detections
-            if vehicle_class is not None
-        ]
+        for class_id in grouped_detections:
+            if class_id not in self._trackers:
+                self._trackers[class_id] = BYTETracker(self._tracker_args)
 
-        candidates = [
-            (
-                _bbox_iou(track.bbox, detection["bbox"]),
-                track_id,
-                detection_index,
-            )
-            for track_id, track in self._tracks.items()
-            for detection_index, (detection, _) in enumerate(vehicle_detections)
-            if track.class_id == detection["class_id"]
-        ]
-        candidates.sort(key=lambda candidate: candidate[0], reverse=True)
+        tracked_by_index: dict[int, dict[str, Any]] = {}
+        for class_id, tracker in self._trackers.items():
+            class_detections = grouped_detections.get(class_id, [])
+            box_data = np.asarray(
+                [
+                    [
+                        detection["bbox"]["x1"],
+                        detection["bbox"]["y1"],
+                        detection["bbox"]["x2"],
+                        detection["bbox"]["y2"],
+                        detection["confidence"],
+                        detection["class_id"],
+                    ]
+                    for _, detection, _ in class_detections
+                ],
+                dtype=np.float32,
+            ).reshape((-1, 6))
+            tracker_results = tracker.update(Boxes(box_data, orig_shape=(1, 1)))
 
-        matched_tracks: set[int] = set()
-        matched_detections: dict[int, int] = {}
-        for overlap, track_id, detection_index in candidates:
-            if overlap < self.iou_threshold:
-                break
-            if track_id in matched_tracks or detection_index in matched_detections:
-                continue
-            matched_tracks.add(track_id)
-            matched_detections[detection_index] = track_id
-
-        tracked_detections: list[dict[str, Any]] = []
-        for detection_index, (detection, vehicle_class) in enumerate(vehicle_detections):
-            track_id = matched_detections.get(detection_index)
-            if track_id is None:
-                track_id = self._next_track_id
-                self._next_track_id += 1
-            self._tracks[track_id] = _Track(
-                track_id=track_id,
-                class_id=detection["class_id"],
-                bbox=dict(detection["bbox"]),
-                last_seen=timestamp,
-            )
-            tracked_detections.append(
+            # BYTETracker omits newly created, unconfirmed tracks from its output.
+            native_ids_by_index = {
+                track.idx: track.track_id
+                for track in tracker.tracked_stracks
+                if track.frame_id == tracker.frame_id
+            }
+            native_ids_by_index.update(
                 {
+                    int(row[7]): int(row[4])
+                    for row in tracker_results
+                }
+            )
+
+            active_native_ids = {
+                track.track_id
+                for track in (*tracker.tracked_stracks, *tracker.lost_stracks)
+                if track.state != TrackState.Removed
+            }
+            self._track_ids = {
+                key: track_id
+                for key, track_id in self._track_ids.items()
+                if key[0] != class_id or key[1] in active_native_ids
+            }
+
+            for class_index, (detection_index, detection, vehicle_class) in enumerate(
+                class_detections
+            ):
+                native_id = native_ids_by_index.get(class_index)
+                track_id = (
+                    self._get_track_id(class_id, native_id)
+                    if native_id is not None
+                    else self._allocate_track_id()
+                )
+                tracked_by_index[detection_index] = {
                     **detection,
                     "vehicle_class": vehicle_class,
                     "track_id": track_id,
                 }
-            )
 
-        return tracked_detections
+        return [tracked_by_index[index] for index in sorted(tracked_by_index)]
 
     def reset(self) -> None:
-        self._tracks.clear()
+        self._trackers.clear()
+        self._track_ids.clear()
+        self._next_track_id = 1
+
+    def _get_track_id(self, class_id: int, native_id: int) -> int:
+        key = (class_id, native_id)
+        track_id = self._track_ids.get(key)
+        if track_id is None:
+            track_id = self._allocate_track_id()
+            self._track_ids[key] = track_id
+        return track_id
+
+    def _allocate_track_id(self) -> int:
+        track_id = self._next_track_id
+        self._next_track_id += 1
+        return track_id
 
 
 class FrameCamera(Protocol):
@@ -308,7 +311,7 @@ class CameraInferenceRunner:
     ) -> _CameraInferenceState:
         return _CameraInferenceState(
             camera=camera,
-            tracker=VehicleTracker(),
+            tracker=VehicleTracker(inference_fps=self.inference_fps),
             sequence=0,
             next_allowed=0.0,
             completed_at=deque(maxlen=self._RATE_WINDOW),

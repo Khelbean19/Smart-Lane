@@ -1,6 +1,6 @@
 """Request and response models shared by the vision worker API."""
 
-from typing import Any, Literal
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -243,3 +243,22 @@ class InferenceStatusResponse(BaseModel):
     inference_fps: float = Field(gt=0)
     actual_inference_fps: float = Field(default=0, ge=0)
     inferences_completed: int = Field(default=0, ge=0)
+
+
+class LiveDetectionResponse(BaseModel):
+    """One newly observed tracked vehicle retained for the live UI."""
+
+    detection_id: int
+    camera_id: int
+    timestamp: float
+    class_code: str
+    class_name: str
+    confidence: float = Field(ge=0, le=1)
+
+
+class BackendInferenceStatusResponse(InferenceStatusResponse):
+    """Worker status plus the backend's in-memory live-detection feed."""
+
+    live_detections: list[LiveDetectionResponse]
+    decision_feed_available: bool
+    decision_feed_error: str | None
