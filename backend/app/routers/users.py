@@ -19,6 +19,7 @@ Example administrator requests::
 """
 
 from pathlib import Path
+from uuid import UUID
 
 from typing import Annotated, Any
 
@@ -26,7 +27,7 @@ import psycopg2
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import FileResponse
 
-from ..models import UserIn
+from ..models import UserIn, UserUpdate
 from ..schemas.auth import MessageResponse, UserListResponse
 from ..schemas.user import UserProfile
 from ..core.security import hash_password
@@ -148,3 +149,78 @@ async def get_users(
             data = backend_main.cursor.fetchall()
         return {"data": data}
     raise HTTPException(status_code=503, detail="Database unavailable.")
+
+
+@router.patch(
+    "/api/v1/users/{user_id}",
+    response_model=MessageResponse,
+    tags=["Users"],
+    summary="Update a user",
+)
+async def update_user(
+    user_id: UUID,
+    changes: UserUpdate,
+    _: Annotated[dict[str, Any], Depends(get_admin_user)],
+) -> dict[str, str]:
+    """Update the supplied fields of a user account (administrators only)."""
+    from .. import main as backend_main
+
+    fields = changes.model_dump(exclude_none=True)
+    if not fields:
+        raise HTTPException(400, "No changes supplied.")
+    if not backend_main.connection or not backend_main.cursor:
+        raise HTTPException(status_code=503, detail="Database unavailable.")
+
+    assignments = ", ".join(f"{column} = %s" for column in fields)
+    try:
+        with backend_main.database_lock:
+            try:
+                backend_main.cursor.execute(
+                    f"UPDATE users SET {assignments}, updated_at = NOW() "
+                    "WHERE user_id = %s",
+                    (*fields.values(), str(user_id)),
+                )
+                updated = backend_main.cursor.rowcount
+                backend_main.connection.commit()
+            except Exception:
+                backend_main.connection.rollback()
+                raise
+    except psycopg2.errors.UniqueViolation:
+        raise HTTPException(
+            400,
+            "An account with the same username, email, or phone number already exists.",
+        )
+    if not updated:
+        raise HTTPException(404, "User not found.")
+    return {"message": "User updated successfully"}
+
+
+@router.delete(
+    "/api/v1/users/{user_id}",
+    response_model=MessageResponse,
+    tags=["Users"],
+    summary="Delete a user",
+)
+async def delete_user(
+    user_id: UUID,
+    _: Annotated[dict[str, Any], Depends(get_admin_user)],
+) -> dict[str, str]:
+    """Delete a user account (administrators only)."""
+    from .. import main as backend_main
+
+    if not backend_main.connection or not backend_main.cursor:
+        raise HTTPException(status_code=503, detail="Database unavailable.")
+
+    with backend_main.database_lock:
+        try:
+            backend_main.cursor.execute(
+                "DELETE FROM users WHERE user_id = %s", (str(user_id),)
+            )
+            deleted = backend_main.cursor.rowcount
+            backend_main.connection.commit()
+        except Exception:
+            backend_main.connection.rollback()
+            raise
+    if not deleted:
+        raise HTTPException(404, "User not found.")
+    return {"message": "User deleted successfully"}
