@@ -131,19 +131,49 @@ def test_load_fetches_vehicle_classes_and_pairing_rules_once():
                 {"slot_id": 1, "region": "North End", "camera_id": 7},
                 {"slot_id": 2, "region": "South End", "camera_id": 8},
             ],
+            [
+                {"setting_key": "red_clearance_s", "setting_value": "5"},
+                {"setting_key": "min_green_s", "setting_value": "10"},
+            ],
         ]
     )
 
     module = DecisionModule.load(connection, cursor, RLock())
 
-    assert len(cursor.queries) == 3
+    assert len(cursor.queries) == 4
     assert "FROM vehicle_classes" in cursor.queries[0]
     assert "FROM pairing_rules" in cursor.queries[1]
     assert "FROM road_ends" in cursor.queries[2]
+    assert "FROM system_settings" in cursor.queries[3]
+    assert module.clearance_seconds == 5
+    assert module.min_green_seconds == 10
     assert module.vehicle_classes["2W"]["priority"] == 1
     assert module.pairing_rules[(1, 1)] is True
     assert module._camera_ids_by_end == {"north": 7, "south": 8}
     assert connection.commits == 1
+
+
+def test_pairing_rules_match_in_either_direction():
+    module = configured_module(
+        [{"rule_id": 1, "class_a_id": 1, "class_b_id": 2, "allowed": True}]
+    )
+
+    assert module.pairing_rules[(1, 2)] is True
+    assert module.pairing_rules[(2, 1)] is True
+
+
+def test_update_pairing_rules_and_settings_apply_without_reload():
+    module = configured_module()
+
+    module.update_pairing_rules(
+        [{"rule_id": 2, "class_a_id": 1, "class_b_id": 2, "allowed": True}]
+    )
+    module.apply_settings({"red_clearance_s": "7", "max_green_s": "40"})
+
+    assert module.pairing_rules[(2, 1)] is True
+    assert (1, 1) not in module.pairing_rules
+    assert module.clearance_seconds == 7
+    assert module.max_green_seconds == 40
 
 
 def test_automatic_control_starts_north_and_grants_single_detected_end():

@@ -164,7 +164,7 @@ COMMENT ON TABLE alert_logs IS 'Alerts the system sent to the barangay or TMO.';
 -- Table 8. EmergencyEvents --------------------------------------------
 CREATE TABLE emergency_events (
     emergency_id  INTEGER GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    event_id      INTEGER NOT NULL REFERENCES detection_events (event_id),
+    event_id      INTEGER REFERENCES detection_events (event_id),  -- NULL for manual triggers
     alert_id      INTEGER REFERENCES alert_logs (alert_id),
     signal_id     INTEGER NOT NULL REFERENCES signal_logs (log_id),
     hold_seconds  INTEGER CHECK (hold_seconds IS NULL OR hold_seconds >= 0)

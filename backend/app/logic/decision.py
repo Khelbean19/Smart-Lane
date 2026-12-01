@@ -12,7 +12,7 @@ class DecisionModule:
     """Cache traffic configuration and evaluate virtual signal states."""
 
     MAX_RECENT_DETECTIONS = 10
-    CLEARANCE_SECONDS = 45
+    DEFAULT_CLEARANCE_SECONDS = 45
     ENDS = ("north", "south")
     UNAVAILABLE_MESSAGE = (
         "Decision configuration is unavailable. Restart the backend after "
@@ -32,11 +32,13 @@ class DecisionModule:
         self._vehicle_classes_by_id = {
             row["class_id"]: dict(row) for row in vehicle_classes
         }
-        self.pairing_rules = {
-            (row["class_a_id"], row["class_b_id"]): row["allowed"]
-            for row in pairing_rules
-        }
+        self.pairing_rules = self._pairing_map(pairing_rules)
         self.unavailable_error = unavailable_error
+        # Signal timing from system_settings (see apply_settings).
+        self.clearance_seconds = self.DEFAULT_CLEARANCE_SECONDS
+        self.min_green_seconds: int | None = None
+        self.max_green_seconds: int | None = None
+        self.emergency_hold_seconds: int | None = None
         self._camera_ids_by_end: dict[str, int | None] = {
             "north": None,
             "south": None,
@@ -102,6 +104,13 @@ class DecisionModule:
                     "ORDER BY road_ends.road_end_id"
                 )
                 camera_slots = [dict(row) for row in cursor.fetchall()]
+                cursor.execute(
+                    "SELECT setting_key, setting_value FROM system_settings"
+                )
+                settings = {
+                    row["setting_key"]: row["setting_value"]
+                    for row in cursor.fetchall()
+                }
                 connection.commit()
         except Exception:
             connection.rollback()
@@ -111,8 +120,42 @@ class DecisionModule:
             raise RuntimeError("The vehicle_classes table contains no classes.")
 
         module = cls(vehicle_classes, pairing_rules)
+        module.apply_settings(settings)
         module.update_camera_slots(camera_slots)
         return module
+
+    def apply_settings(self, settings: dict[str, str]) -> None:
+        """Apply signal-timing settings (system_settings key -> text value)."""
+
+        def read(key: str) -> int | None:
+            try:
+                return int(settings[key])
+            except (KeyError, ValueError):
+                return None
+
+        with self._lock:
+            clearance = read("red_clearance_s")
+            if clearance is not None:
+                self.clearance_seconds = clearance
+            self.min_green_seconds = read("min_green_s")
+            self.max_green_seconds = read("max_green_s")
+            self.emergency_hold_seconds = read("emergency_hold_s")
+
+    def update_pairing_rules(self, pairing_rules: list[dict[str, Any]]) -> None:
+        """Replace the in-memory pairing rules after they were saved."""
+        with self._lock:
+            self.pairing_rules = self._pairing_map(pairing_rules)
+
+    @staticmethod
+    def _pairing_map(
+        pairing_rules: list[dict[str, Any]],
+    ) -> dict[tuple[int, int], bool]:
+        """Index rules both ways so a pair matches whichever end holds which class."""
+        rules: dict[tuple[int, int], bool] = {}
+        for row in pairing_rules:
+            rules[(row["class_a_id"], row["class_b_id"])] = row["allowed"]
+            rules[(row["class_b_id"], row["class_a_id"])] = row["allowed"]
+        return rules
 
     @classmethod
     def unavailable(cls) -> DecisionModule:
@@ -379,7 +422,7 @@ class DecisionModule:
                 and self._previous_presence[end]
                 and not present[end]
             ):
-                self._clearance_until[end] = now + self.CLEARANCE_SECONDS
+                self._clearance_until[end] = now + self.clearance_seconds
             if present[end]:
                 self._clearance_until.pop(end, None)
             if (
@@ -513,8 +556,8 @@ class DecisionModule:
         seconds = ceil(min(remaining)) if remaining else None
         progress = (
             round(
-                (self.CLEARANCE_SECONDS - min(remaining))
-                / self.CLEARANCE_SECONDS
+                (self.clearance_seconds - min(remaining))
+                / self.clearance_seconds
                 * 100
             )
             if remaining
