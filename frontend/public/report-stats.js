@@ -1,7 +1,7 @@
 (() => {
   const END_PARAMS = { 'Both ends': 'both', 'A / North': 'north', 'B / South': 'south' };
 
-  // Wait-time data is not recorded yet, so these two cards keep their sample values.
+  // Average and maximum wait cards remain samples; the hourly chart uses collected wait events.
   const WAIT_STATS = [
     { label: 'Average wait', value: '18s', note: 'Across both directions', tone: 'green' },
     { label: 'Maximum wait', value: '46s', note: 'Recorded at 10:18', tone: 'yellow' },
@@ -104,6 +104,33 @@
     return { hourly, axis, axisMax };
   }
 
+  function buildWaitChart(summary) {
+    const waits = new Map(
+      summary
+        ? summary.hourly_wait.map((row) => [row.hour, row.average_seconds])
+        : [],
+    );
+    const hours = new Set([
+      ...(summary ? summary.hourly.map((row) => row.hour) : []),
+      ...waits.keys(),
+    ]);
+    const hourly = [...hours]
+      .sort()
+      .map((hour) => ({ hour, seconds: waits.has(hour) ? waits.get(hour) : null }));
+    const highest = Math.max(
+      0,
+      ...hourly.filter((row) => row.seconds !== null).map((row) => row.seconds),
+    );
+    const axisMax = Math.max(5, Math.ceil(highest / 5) * 5);
+    const axis = [1, 0.75, 0.5, 0.25, 0].map((fraction) => axisMax * fraction);
+    return {
+      hourly,
+      axis,
+      axisMax,
+      hasData: hourly.some((row) => row.seconds !== null),
+    };
+  }
+
   function phtToday() {
     return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Manila' }).format(new Date());
   }
@@ -145,6 +172,7 @@
     useSummary,
     buildStats,
     buildChart,
+    buildWaitChart,
     describePeak,
     downloadExport,
     phtToday,

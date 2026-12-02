@@ -71,7 +71,7 @@ def traffic_summary(
     end_pht: datetime,
     road_end: str | None,
 ) -> dict[str, Any]:
-    """Unique-vehicle totals, 2W/4W split, hourly counts, peak and emergencies."""
+    """Traffic totals, hourly counts and waits, peak, and emergencies."""
     params = {
         "start": to_utc(start_pht),
         "end": to_utc(end_pht),
@@ -123,11 +123,31 @@ def traffic_summary(
     )
     emergencies = cursor.fetchone()["count"]
 
+    cursor.execute(
+        "SELECT EXTRACT(HOUR FROM arrived_at + interval '8 hours')::int AS hour, "
+        "ROUND(AVG(wait_seconds), 1)::float8 AS average_seconds, "
+        "COUNT(*) AS vehicles "
+        "FROM vehicle_waits "
+        "WHERE arrived_at >= %(start)s AND arrived_at < %(end)s "
+        "AND (%(road_end)s::text IS NULL OR road_end = %(road_end)s) "
+        "GROUP BY 1 ORDER BY 1",
+        params,
+    )
+    hourly_wait = [
+        {
+            "hour": f"{row['hour']:02d}:00",
+            "average_seconds": float(row["average_seconds"]),
+            "vehicles": row["vehicles"],
+        }
+        for row in cursor.fetchall()
+    ]
+
     return {
         "total_vehicles": two_w + four_w + other,
         "two_w": two_w,
         "four_w": four_w,
         "hourly": hourly,
+        "hourly_wait": hourly_wait,
         "peak": peak,
         "emergency_activations": emergencies,
     }

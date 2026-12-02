@@ -2,7 +2,26 @@ from datetime import datetime
 
 import pytest
 
+from app.schemas.report import TrafficSummary
 from app.services import report_service
+
+
+class SummaryCursor:
+    def __init__(self):
+        self.queries = []
+        self.fetchall_results = iter([
+            [{"hour": 8, "two_w": 1, "four_w": 2, "other": 0}],
+            [{"hour": 8, "average_seconds": 12.5, "vehicles": 3}],
+        ])
+
+    def execute(self, query, parameters):
+        self.queries.append((query, parameters))
+
+    def fetchall(self):
+        return next(self.fetchall_results)
+
+    def fetchone(self):
+        return {"count": 0}
 
 
 def test_to_utc_converts_pht_to_utc():
@@ -28,3 +47,25 @@ def test_pdf_is_a_pdf_even_without_rows():
 def test_unknown_report_type_is_rejected():
     with pytest.raises(ValueError):
         report_service.build_table("Nope", None, datetime.now(), datetime.now(), None)
+
+
+def test_traffic_summary_includes_filtered_hourly_wait_averages():
+    cursor = SummaryCursor()
+
+    summary = report_service.traffic_summary(
+        cursor,
+        datetime(2026, 12, 2, 8),
+        datetime(2026, 12, 2, 17),
+        "north",
+    )
+
+    assert summary["hourly_wait"] == [
+        {"hour": "08:00", "average_seconds": 12.5, "vehicles": 3}
+    ]
+    response = TrafficSummary.model_validate(summary)
+    assert response.hourly_wait[0].average_seconds == 12.5
+    wait_query, parameters = cursor.queries[-1]
+    assert "FROM vehicle_waits" in wait_query
+    assert "arrived_at >= %(start)s AND arrived_at < %(end)s" in wait_query
+    assert "road_end = %(road_end)s" in wait_query
+    assert parameters["road_end"] == "north"

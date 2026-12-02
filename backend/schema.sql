@@ -150,6 +150,20 @@ COMMENT ON COLUMN detection_events.road_end IS
 COMMENT ON COLUMN detection_events.yolo_class_id IS
     'Confidence-weighted YOLO class ID, distinct from the normalized vehicle_classes foreign key.';
 
+-- Table 5a. VehicleWaits ----------------------------------------------
+CREATE TABLE vehicle_waits (
+    wait_id       UUID      PRIMARY KEY DEFAULT gen_random_uuid(),
+    camera_id     INTEGER   NOT NULL REFERENCES cameras (camera_id),
+    track_id      INTEGER   NOT NULL,
+    road_end      TEXT      NOT NULL CHECK (road_end IN ('north', 'south')),
+    arrived_at    TIMESTAMP NOT NULL,
+    granted_at    TIMESTAMP NOT NULL,
+    wait_seconds  NUMERIC(10,3) NOT NULL CHECK (wait_seconds >= 0),
+    CONSTRAINT ck_vehicle_wait_times CHECK (granted_at >= arrived_at)
+);
+COMMENT ON TABLE vehicle_waits IS
+    'Completed per-track intervals from first live detection to right-of-way grant.';
+
 -- Table 6. PairingRules -----------------------------------------------
 CREATE TABLE pairing_rules (
     rule_id     INTEGER GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
@@ -253,6 +267,7 @@ CREATE INDEX idx_detection_class         ON detection_events (class_id);
 CREATE INDEX idx_detection_detected_at   ON detection_events (detected_at);
 CREATE INDEX idx_detection_flagged_by    ON detection_events (flagged_by);
 CREATE INDEX idx_detection_passage       ON detection_events (passage_id);
+CREATE INDEX idx_vehicle_waits_arrived   ON vehicle_waits (arrived_at, road_end);
 CREATE INDEX idx_pairing_class_b         ON pairing_rules (class_b_id);
 CREATE INDEX idx_pairing_updated_by      ON pairing_rules (updated_by);
 CREATE INDEX idx_signal_started_at       ON signal_logs (started_at);

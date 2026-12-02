@@ -645,6 +645,15 @@ class DecisionModule:
                 self._queue_counts_by_end["south"],
             )
 
+    def road_ends_by_camera(self) -> dict[int, str]:
+        """Return the configured road end for each assigned camera."""
+        with self._lock:
+            return {
+                camera_id: end
+                for end, camera_id in self._camera_ids_by_end.items()
+                if camera_id is not None
+            }
+
     def _queue_count_for_end(
         self,
         camera_results: dict[str | int, Any],

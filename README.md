@@ -242,6 +242,7 @@ For an existing database, apply the upgrade scripts through pgAdmin or execute:
 Get-Content backend\scripts\upgrade_camera_assignments.sql -Raw | docker compose exec -T db psql -U postgres -d smartlane-db
 Get-Content backend\scripts\upgrade_camera_preprocessing.sql -Raw | docker compose exec -T db psql -U postgres -d smartlane-db
 Get-Content backend\scripts\upgrade_emergency_events_nullable_event.sql -Raw | docker compose exec -T db psql -U postgres -d smartlane-db
+Get-Content backend\scripts\upgrade_vehicle_waits.sql -Raw | docker compose exec -T db psql -U postgres -d smartlane-db
 ```
 
 The emergency-events upgrade is required for Live Control's manual Emergency
@@ -401,6 +402,13 @@ committed revisions with `POST /api/v1/detection-events/ack`; both worker
 endpoints require `VISION_WORKER_TOKEN`. The default similarity threshold is a
 starting point and has not been calibrated against this project's live camera
 footage.
+
+The Reports page's hourly wait chart measures elapsed time from a camera track's
+first live detection until its road end receives a green signal. Completed
+measurements are stored in `vehicle_waits` and grouped by arrival hour in PHT;
+tracks already active when collection starts are excluded because their actual
+arrival time is unknown. Historical waits are not available before the wait
+collector and database upgrade are deployed.
 
 `bbox` uses detection-input pixel coordinates. `preview_bbox` uses normalized
 coordinates relative to the capped camera preview and accounts for letterbox
@@ -597,7 +605,7 @@ browser camera delivery uses `/camera/{camera_id}/stream`.
 | Business pairing, queue, and signal logic | `backend/app/logic/` | Work in progress; test coverage exists for future decisions |
 | YOLO detector and detection zones | `backend/app/vision/detector.py`, `backend/app/vision/zones.py` | Detector integration implemented; zones remain separate |
 | Alert and audit services | `backend/app/services/alert_service.py`, `audit_service.py` | Work in progress |
-| Report generation and exports | `backend/app/routers/reports.py`, `backend/app/services/report_service.py` | Reports page and data modules need implementation |
+| Report generation and exports | `backend/app/routers/reports.py`, `backend/app/services/report_service.py` | Summary analytics and traffic exports implemented; average-wait exports are not included |
 | Realtime WebSocket events | `backend/app/routers/websocket.py` | Reserved; no live WebSocket protocol yet |
 | Dedicated FastAPI video routes | `backend/app/routers/video.py` | Reserved; MJPEG is currently provided by the separate worker |
 | Scheduler | `backend/app/services/scheduler.py` | Work in progress |

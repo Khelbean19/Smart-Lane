@@ -27,23 +27,7 @@
 
   <script type="text/babel">
 
-    // Vehicle stats and the volume chart come from /api/v1/reports/summary for the filters
-    // below. Wait values are still sample data because wait times are not recorded yet.
-    // BACKEND: WAIT_BY_HOUR - one row per hour. Yung seconds ay average wait ng hour nayon (number lang). Dapat same yung mga hour sa HOURLY.
-    const WAIT_BY_HOUR = [
-      { hour: '08:00', seconds: 12 },
-      { hour: '09:00', seconds: 15 },
-      { hour: '10:00', seconds: 24 },
-      { hour: '11:00', seconds: 19 },
-      { hour: '12:00', seconds: 14 },
-      { hour: '13:00', seconds: 16 },
-      { hour: '14:00', seconds: 22 },
-      { hour: '15:00', seconds: 16 },
-    ];
-
-    // BACKEND: Same rule sa AXIS. Kung may seconds na lumagpas sa WAIT_AXIS_MAX, i raise nyo and i update yung WAIT_AXIS.
-    const WAIT_AXIS = [30, 22.5, 15, 7.5, 0];
-    const WAIT_AXIS_MAX = 30;
+    // Vehicle stats and both summary charts use /api/v1/reports/summary for the applied filters.
 
     // BACKEND: REPORT_TYPES and ENDS - eto yung laman ng dropdowns sa filters. Pwede nyong dagdagan or bawasan.
     const REPORT_TYPES = ['Traffic volume', 'Average wait', 'Event history', 'Emergency activations'];
@@ -523,13 +507,16 @@
     }
 
 
-    function WaitChart() {
+    function WaitChart({ summary, error, scope }) {
+      const { hourly, axis, axisMax, hasData } = (
+        window.smartLaneReportStats.buildWaitChart(summary)
+      );
       return (
         <section className="panel">
           <div className="panel__header">
             <div>
               <h2 className="panel__title">Average wait by hour</h2>
-              <p className="panel__subtitle">Time before virtual right-of-way · Both ends</p>
+              <p className="panel__subtitle">Time before virtual right-of-way · {scope}</p>
             </div>
           </div>
 
@@ -542,27 +529,31 @@
             <div className="chart__scroll">
               <div className="chart__body chart__body--compact">
                 <div className="chart__axis">
-                  {WAIT_AXIS.map((value) => (
-                    <span key={value}>{value}</span>
+                  {axis.map((value) => (
+                    <span key={value}>
+                      {Number.isInteger(value) ? value : value.toFixed(1)}
+                    </span>
                   ))}
                 </div>
 
                 <div className="chart__plot">
                   <div className="chart__grid" aria-hidden="true">
-                    {WAIT_AXIS.map((value) => (
+                    {axis.map((value) => (
                       <span key={value} className="chart__gridline" />
                     ))}
                   </div>
 
                   <div className="chart__bars">
-                    {WAIT_BY_HOUR.map((item) => (
+                    {hourly.map((item) => (
                       <div key={item.hour} className="chart__col">
                         <div className="chart__stack">
-                          <span
-                            className="chart__bar chart__bar--wait"
-                            style={{ height: `${(item.seconds / WAIT_AXIS_MAX) * 100}%` }}
-                            title={`${item.hour} · ${item.seconds}s`}
-                          />
+                          {item.seconds !== null && (
+                            <span
+                              className="chart__bar chart__bar--wait"
+                              style={{ height: `${(item.seconds / axisMax) * 100}%` }}
+                              title={`${item.hour} · ${item.seconds}s`}
+                            />
+                          )}
                         </div>
                         <span className="chart__hour">{item.hour}</span>
                       </div>
@@ -572,7 +563,16 @@
               </div>
             </div>
 
-            <p className="chart__footnote">Hour of day · PHT · 14 Oct 2026</p>
+            {error && <p className="chart__footnote" role="alert">{error}</p>}
+            {!error && !summary && (
+              <p className="chart__footnote">Loading average wait data…</p>
+            )}
+            {!error && summary && !hasData && (
+              <p className="chart__footnote">No completed vehicle waits in this period.</p>
+            )}
+            {!error && summary && hasData && (
+              <p className="chart__footnote">Hour of day · PHT · Average detection-to-green time</p>
+            )}
           </div>
         </section>
       );
@@ -670,7 +670,7 @@
               <StatCards summary={summary} scope={scope} />
               <div className="chart-grid">
                 <VolumeChart summary={summary} error={error} scope={applied.end} />
-                <WaitChart />
+                <WaitChart summary={summary} error={error} scope={applied.end} />
               </div>
               <EventHistory />
             </div>

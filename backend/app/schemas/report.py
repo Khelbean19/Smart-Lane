@@ -10,6 +10,12 @@ class HourlyCount(BaseModel):
     other: int
 
 
+class HourlyWait(BaseModel):
+    hour: str
+    average_seconds: float
+    vehicles: int
+
+
 class Peak(BaseModel):
     hour: str
     vehicles: int
@@ -21,5 +27,6 @@ class TrafficSummary(BaseModel):
     two_w: int
     four_w: int
     hourly: list[HourlyCount]
+    hourly_wait: list[HourlyWait]
     peak: Peak | None
     emergency_activations: int

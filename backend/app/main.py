@@ -62,6 +62,11 @@ from .routers.vision import (
 )
 from .services.detection_event_consumer import DetectionEventConsumer
 from .services.detection_event_repository import DetectionEventRepository
+from .services.vehicle_wait_service import (
+    VehicleWaitConsumer,
+    VehicleWaitRepository,
+    VehicleWaitTracker,
+)
 from .services.vision_worker_client import (
     VisionWorkerClient,
     VisionWorkerConfigurationError,
@@ -77,11 +82,12 @@ logger.add(sys.stdout, level="DEBUG")
 
 @asynccontextmanager
 async def lifespan(application: FastAPI) -> AsyncIterator[None]:
-    consumer_task: asyncio.Task[None] | None = None
+    consumer_tasks: list[asyncio.Task[None]] = []
     if connection is not None and cursor is not None:
         if not os.getenv("VISION_WORKER_TOKEN", "").strip():
             logger.error(
-                "Detection event ingestion is not running because "
+                "Detection event ingestion and vehicle-wait capture are not "
+                "running because "
                 "VISION_WORKER_TOKEN is not configured."
             )
         else:
@@ -89,7 +95,8 @@ async def lifespan(application: FastAPI) -> AsyncIterator[None]:
                 client = VisionWorkerClient()
             except VisionWorkerConfigurationError as error:
                 logger.error(
-                    "Detection event ingestion is not running: {}",
+                    "Detection event ingestion and vehicle-wait capture are "
+                    "not running: {}",
                     error,
                 )
             else:
@@ -105,14 +112,32 @@ async def lifespan(application: FastAPI) -> AsyncIterator[None]:
                     consumer.run(),
                     name="detection-event-consumer",
                 )
+                wait_consumer = VehicleWaitConsumer(
+                    client,
+                    application.state.decision_module,
+                    application.state.signal_controller,
+                    VehicleWaitTracker(),
+                    VehicleWaitRepository(
+                        connection,
+                        cursor,
+                        database_lock,
+                    ),
+                )
+                wait_task = asyncio.create_task(
+                    wait_consumer.run(),
+                    name="vehicle-wait-consumer",
+                )
+                consumer_tasks.extend((consumer_task, wait_task))
                 application.state.detection_event_consumer = consumer
+                application.state.vehicle_wait_consumer = wait_consumer
     try:
         yield
     finally:
-        if consumer_task is not None:
-            consumer_task.cancel()
+        for task in consumer_tasks:
+            task.cancel()
+        for task in consumer_tasks:
             try:
-                await consumer_task
+                await task
             except asyncio.CancelledError:
                 pass
 
